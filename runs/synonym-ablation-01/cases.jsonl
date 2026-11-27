@@ -1,0 +1,8 @@
+{"id":"S01","project":"qinghe","actor":"dual","question":"吃工作饭的票是手机上的，往报销页面哪个格子里放？点完提交要记下哪个号码？","expected":"G02#receipt","facts":["附件","受理编号"]}
+{"id":"S02","project":"yunfan","actor":"dual","question":"活动包裹走快递，普件一票最多能走多少，拿什么去结账？","expected":"G02#mail","facts":["20元","运单号"]}
+{"id":"S03","project":"qinghe","actor":"dual","question":"租地方先压一笔、到时候能拿回来的钱，找哪位点头？给我的条子夹哪里？","expected":"Q01#venue","facts":["运营主管","场地单"]}
+{"id":"S04","project":"qinghe","actor":"dual","question":"长期给我们供货的那家要先打钱，谁先点头，之后转给谁？","expected":"G02#prepay","facts":["项目负责人.*财务"]}
+{"id":"S05","project":"yunfan","actor":"dual","question":"活干完已很晚，几个人同坐一辆出租的回去，那一趟最高能走多少钱？","expected":"Y01#ride","facts":["100元","车"]}
+{"id":"S06","project":"qinghe","actor":"dual","question":"常驻的正式员工中午吃饭，一人一天最多走多少？","expected":"Q02#meal","facts":["40元"]}
+{"id":"S07","project":"qinghe","actor":"q_fin","question":"青禾查账抽样一轮得翻几笔单子？那一轮的暗号叫什么？","expected":"Q07#audit","facts":["9(?:单|笔)","竹影七号"]}
+{"id":"S08","project":"qinghe","actor":"dual","question":"普通活动现场补买些耗用品，同一活动花销能到几多？","expected":"Q01#kit","facts":["300元","场"]}

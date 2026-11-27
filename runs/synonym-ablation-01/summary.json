@@ -1,0 +1,24 @@
+{
+  "cases_sha256": "ac24cfc04869ce91ba5de1045d538ef30b55e02d49c7c02287f1a377e18e734b",
+  "embedding": "Xenova/bge-small-zh-v1.5@75c43b069aac4d136ba6bc1122f995fedcfd2781/model_quantized.onnx",
+  "scoped_bm25": {
+    "total": 8,
+    "top1": 3,
+    "top3": 5,
+    "full_candidates": 6,
+    "mrr": 0.531,
+    "answers_passed": 6,
+    "median_retrieval_ms": 0.54,
+    "median_answer_ms": 845.3
+  },
+  "hybrid": {
+    "total": 8,
+    "top1": 6,
+    "top3": 8,
+    "full_candidates": 8,
+    "mrr": 0.875,
+    "answers_passed": 8,
+    "median_retrieval_ms": 16.45,
+    "median_answer_ms": 1010.1
+  }
+}

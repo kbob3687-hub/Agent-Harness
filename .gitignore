@@ -50,6 +50,8 @@ __pycache__/
 !/runs/hybrid-dev-05/
 !/runs/blind-freeze-01/
 !/runs/blind-eval-01/
+!/runs/blind-bare-01/
+!/runs/blind-bare-02/
 !/runs/tool-agent-01/
 !/runs/tool-agent-02/
 !/runs/tool-agent-03/
@@ -59,3 +61,12 @@ __pycache__/
 !/runs/raw-ingest-dev-02/
 !/runs/raw-publish-dev-01/
 !/runs/raw-publish-dev-02/
+!/runs/synonym-ablation-01/
+!/runs/public-doc-dev-01/
+/runs/public-doc-dev-01/*
+!/runs/public-doc-dev-01/公开文档验证.md
+!/runs/public-doc-dev-01/summary.json
+!/runs/public-doc-dev-02/
+/runs/public-doc-dev-02/*
+!/runs/public-doc-dev-02/公开文档验证.md
+!/runs/public-doc-dev-02/summary.json

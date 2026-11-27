@@ -73,6 +73,22 @@
       "Owner 工单和证据关联/passed": 1,
       "关键条件澄清/total": 1,
       "关键条件澄清/passed": 1
+    },
+    "bare": {
+      "tasks": 20,
+      "tasks_passed": 0,
+      "coverage_opportunities": 17,
+      "coverage_passed": 0,
+      "governance_opportunities": 48,
+      "governance_passed": 44,
+      "model_calls": 20,
+      "model_errors": 0
     }
+  },
+  "bare_addendum": {
+    "output": "runs/blind-bare-02",
+    "same_sealed_cases": true,
+    "no_retrieval_or_evidence": true,
+    "added_after_original_three_group_run": true
   }
 }

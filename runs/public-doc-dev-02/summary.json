@@ -1,0 +1,40 @@
+[
+  {
+    "file": "kubernetes.md",
+    "url": "https://kubernetes.io/zh-cn/docs/concepts/workloads/pods/probes/",
+    "capture": "上游完整 Markdown，包含英文注释和代码",
+    "characters": 33137,
+    "sha256": "9a5ae4c3a744b23a607712409205412655906255b104e4abc6d0fe506346ebe9",
+    "windows": 23,
+    "claims": 52,
+    "extraction_status": "partial",
+    "approved": true,
+    "passed": true,
+    "extracted_target": true,
+    "reference": "U1#probes",
+    "original_offsets": [
+      1711,
+      1774
+    ],
+    "verified_offsets": true
+  },
+  {
+    "file": "museum.txt",
+    "url": "https://www.beijing.gov.cn/fuwu/bmfw/sy/jrts/202609/t20260923_4877497.html",
+    "capture": "官方网页正文可读节选，保留原文字句，位置相对本地节选",
+    "characters": 81,
+    "sha256": "70ff9377caf1f3cb65529b2aa1bbec2c471dc2d0d290d9e7bdf1169b7787f0b3",
+    "windows": 1,
+    "claims": 1,
+    "extraction_status": "complete",
+    "approved": true,
+    "passed": true,
+    "extracted_target": true,
+    "reference": "U53#opening",
+    "original_offsets": [
+      22,
+      80
+    ],
+    "verified_offsets": true
+  }
+]

@@ -22,6 +22,10 @@ agent-harness/
 │   ├── compare_d04.py             # D04 单题三路对照
 │   ├── compare_dev.py             # 15 个开发场景批测
 │   ├── compare_holdout.py         # 四组封存集对照及冻结版校验
+│   ├── run_blind_bare.py          # 同一盲测题集的无检索裸答基线
+│   ├── merge_blind_bare.py        # 校验封存哈希并补齐四组报告
+│   ├── verify_synonyms.py         # 8 题 BM25/BGE 同义改写消融
+│   ├── verify_public_docs.py      # 异领域公开文档接入验证
 │   ├── verify_cli.py              # 接入到更新的闭环回归
 │   ├── verify_conflict.py         # 同级冲突和 Owner 工单验证
 │   ├── verify_followup.py         # 多轮续答验证
@@ -132,7 +136,7 @@ python -m evaluation.verify_hybrid --prompt-key --compare-bm25 --output runs/hyb
 
 开发复测中，限域 BM25 和混合检索的答复覆盖均为 14/14，候选与送模范围治理均为 14/14，混合检索的重点回归为 16/16。[混合检索开发复测与 trace](runs/hybrid-dev-05/开发复测.md)
 
-北辰、鹭洲新 20 题盲测中，两个 Harness 的答复覆盖均为 17/17、共同治理均为 48/48。普通 RAG 分别为 13/17 和 24/48。两种 Harness 在这批题的通过数与召回持平。[新题盲测报告](runs/blind-eval-01/盲测报告.md)
+北辰、鹭洲新 20 题同一封存集补齐了四组对照：通用大模型裸答整题 0/20、普通 RAG 3/20、限域 BM25 Harness 20/20、BM25+BGE Harness 20/20。裸答没有收到内部知识材料；其覆盖为 0/17、共同治理 44/48。普通 RAG 为 13/17、24/48；两个 Harness 都是 17/17、48/48。该题集在首轮三组运行后已揭盲，裸答属于同题补列，不是独立新盲测。 [四组盲测报告](runs/blind-eval-01/盲测报告.md) · [裸答逐题记录](runs/blind-bare-02/裸答基线.md)
 
 ### 自动选择快慢路径
 
@@ -192,6 +196,9 @@ python -m agent_harness ask --actor dual --workspace qinghe --as-of 2026-11-29T0
 同项目同事项的同级有效规则金额冲突、没有替代关系时，当前实现并列证据、暂停给出确定金额并建立 Owner 确认工单。续答可恢复上一轮事项，在切换项目或业务日期后重新授权检索与取证；“生效之后”查找可用的签发/生效信息，无法唯一确定时转为澄清。
 
 ## 已有测评记录（不是未来承诺）
+
+- **8 道大白话同义词题**。限域 BM25 前三条召回 5/8、回答通过 6/8，加 BGE 后分别为 8/8 和 8/8。 [消融报告](runs/synonym-ablation-01/消融报告.md)
+- **公开文档**。用 Kubernetes 完整中文手册和国家博物馆开放公告节选验证抽取、审核、发布和默认 `auto` 问答。两条预定证据均能回到原文字符位置。 [公开文档复测](runs/public-doc-dev-02/公开文档验证.md)
 
 以下均是已保存的历史运行，不是对未来运行结果的保证：
 
