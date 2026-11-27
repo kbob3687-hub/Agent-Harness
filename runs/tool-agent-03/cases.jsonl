@@ -1,0 +1,6 @@
+{"id":"A01","category":"跨文档","question":"青禾展位电子发票写错了，修正窗口是多长？","ref":"X81#period","facts":["两个工作日"],"status":"answer"}
+{"id":"A02","category":"跨文档","question":"青禾访客预约取消后，登记到哪里？","ref":"X83#registry","facts":["紫色异动簿"],"status":"answer"}
+{"id":"A03","category":"跨文档","question":"青禾志愿者培训缺席怎么补学？什么时候前完成？","ref":"X85#makeup","facts":["下周一","录像","心得"],"status":"answer"}
+{"id":"A04","category":"换词补检","question":"青禾借了台投影机，押金原件收在哪？","ref":"X87#cash","facts":["黄色财务文件夹"],"status":"answer"}
+{"id":"A05","category":"直接回答","question":"青禾场地可退押金找谁批？","ref":"Q01#venue","facts":["运营主管"],"status":"answer"}
+{"id":"A06","category":"缺证","question":"青禾网约车行程单破损，找不到签批的替代凭据，能用截图吗？如果需要请登记补证。","ref":"X88#proof","facts":[],"status":"need_evidence"}

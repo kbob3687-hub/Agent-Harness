@@ -1,0 +1,22 @@
+{
+  "development/scoped_bm25": {
+    "total": 14,
+    "passed": 2,
+    "coverage": 2,
+    "governance": 14,
+    "retrieval_eligible": 12,
+    "retrieval_hits": 12
+  },
+  "development/hybrid": {
+    "total": 14,
+    "passed": 2,
+    "coverage": 2,
+    "governance": 14,
+    "retrieval_eligible": 12,
+    "retrieval_hits": 12
+  },
+  "regression/hybrid": {
+    "total": 16,
+    "passed": 3
+  }
+}

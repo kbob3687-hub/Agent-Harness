@@ -11,6 +11,7 @@ from time import perf_counter
 from uuid import uuid4
 
 from .followup import recognize
+from . import hybrid
 
 PACKAGE = Path(__file__).resolve().parent
 ROOT = PACKAGE.parent
@@ -35,6 +36,12 @@ SPECIAL_SCOPES = {
     "meal": ("志愿者", "志愿者 临时协助 志工 午餐"),
     "kit": ("加急", "加急 特批 临时采购 现场物料"),
 }
+RECEIPT_EXPENSE = re.compile(r"餐费|午餐|午饭|交通(?:费|报销)?|路费|车费")
+RECEIPT_OTHER_EXPENSE = re.compile(r"住宿|物料|印刷|寄送|预付")
+RECEIPT_EXCEPTION = re.compile(
+    r"遗失|丢了|丢失|找不到|没有|没(?:有)?收到|补开|补办|补交|代替|替代|截图|还能报|能否不|可以不"
+)
+RECEIPT_ROUTINE = re.compile(r"上传|附件|传到|纸本|纸质|受理编号|提交|留下")
 AMOUNT = re.compile(r"(?:最高|上限(?:改为)?|改为)\s*(\d+)\s*元")
 MENTIONED_AMOUNT = re.compile(r"(?<![\d.])(\d+)\s*元")
 PROPOSAL_LANGUAGE = re.compile(r"建议|提议|待议|拟议|讨论|听说|未签发|未获批准")
@@ -61,6 +68,10 @@ def build_hash():
                 "model_client.py",
                 "followup.py",
                 "cli.py",
+                "hybrid.py",
+                "embeddings.py",
+                "grounded_model.py",
+                "tool_agent.py",
             )
         )
     )
@@ -132,9 +143,10 @@ class Trace:
 
 
 class Harness:
-    def __init__(self, db, pack=PACK, model=None):
+    def __init__(self, db, pack=PACK, model=None, embedder=None):
         self.db, self.pack = db, pack
         self.model = model
+        self.embedder = embedder
         db.row_factory = sqlite3.Row
         db.executescript(SCHEMA.read_text("utf-8"))
         self._migrate_tickets()
@@ -143,6 +155,8 @@ class Harness:
         self.m = json.loads(raw)
         self.docs = {d["id"]: d for d in self.m["documents"]}
         self._backfill_print_limits()
+        with self.db:
+            hybrid.index_windows(self.db, TZ, instant)
 
     def _migrate_tickets(self):
         if self.db.execute(
@@ -279,6 +293,7 @@ class Harness:
                 )
                 refs.append(ref)
             trace.log("index_document", doc=doc_id, sha256=digest, anchors=refs)
+        hybrid.index_windows(self.db, TZ, instant)
 
     def ingest(self):
         tr = Trace("local_admin", "ingest", {"release": "R0"})
@@ -308,7 +323,9 @@ class Harness:
             s
             for s in mentions
             if re.search(
-                r"(?:只问|只看|仅问|换到|切到)\s*" + re.escape(names[s]), question
+                r"(?:只问|只看|仅问|换到|切到|改查|这次(?:是|问|查)?|本次(?:是|问|查)?)\s*"
+                + re.escape(names[s]),
+                question,
             )
         ]
         if len(focus) == 1:
@@ -356,6 +373,66 @@ class Harness:
             key: row[key]
             for key in ("ref", "space", "source_type", "recorded_on", "body")
         }
+
+    def _answer_receipt(self, trace, answer, actor, project, release_seq, at, question, rows=None):
+        family = "receipt"
+        trace.log("intent", matched_families=[family])
+        if not RECEIPT_EXPENSE.search(question) or RECEIPT_OTHER_EXPENSE.search(question):
+            return answer(
+                "clarify", "目前的电子回执条款适用于餐费和交通费。请确认要查询的费用类型。",
+                family=family,
+            )
+        if rows is None:
+            clause, params = self._readable(actor, release_seq, project)
+            rows = self.db.execute(
+                "SELECT c.ref,c.body,d.space,d.source_type,d.recorded_on,d.digest "
+                "FROM chunks c JOIN docs d ON c.doc=d.id"
+                + clause + " AND c.family=? ORDER BY c.ref",
+                (*params, family),
+            ).fetchall()
+        else:
+            rows = [row for row in rows if row["family"] == family]
+        trace.log(
+            "retrieve", family=family, method="family_lookup",
+            candidates=[dict(ref=row["ref"], space=row["space"]) for row in rows],
+        )
+        signed = []
+        for row in rows:
+            effective = row["source_type"] == "sop" and row["recorded_on"] <= at[:10]
+            trace.log(
+                "rule_check", ref=row["ref"], source_type=row["source_type"],
+                valid_from=row["recorded_on"],
+                decision="applicable_procedure" if effective else "unsigned_or_future",
+            )
+            if effective:
+                signed.append(row)
+        if len(signed) != 1 or signed[0]["space"] != "team":
+            return answer(
+                "need_evidence", "该时点缺少可唯一确认的团队通用电子回执条款。",
+                family=family,
+            )
+        if RECEIPT_EXCEPTION.search(question):
+            ticket, owner, decision = self._ticket(
+                project, family, "supplement", "核实回执缺失时的补交或替代凭证要求"
+            )
+            trace.log(
+                "supplement_ticket", ticket=ticket, owner=owner, decision=decision,
+                evidence_ids=[], routine_procedure_ref=signed[0]["ref"],
+            )
+            return answer(
+                "need_evidence", f"现有条款只说明正常提交方式。缺少确认回执异常如何处理的依据，已交给{owner}补证。",
+                family=family, ticket=ticket, owner=owner,
+            )
+        if not RECEIPT_ROUTINE.search(question):
+            return answer(
+                "clarify", "你想查电子回执的上传位置、是否需要纸本，还是提交后要保留什么？",
+                family=family,
+            )
+        row = signed[0]
+        trace.log(
+            "evidence", ref=row["ref"], source_sha256=row["digest"], quote=row["body"]
+        )
+        return answer("answer", row["body"], [row["ref"]], family=family)
 
     def _explain_proposals(self, trace, question, rows, project, family, as_of, value):
         amounts = {int(item) for item in MENTIONED_AMOUNT.findall(question)} - {value}
@@ -521,13 +598,18 @@ class Harness:
             if history:
                 context["history"] = list(history)
             return self._baseline(tr, actor, workspace, snap, context, mode)
+        if mode in ("hybrid", "scoped_bm25", "tool_agent"):
+            return hybrid.ask(
+                self, tr, snap, actor, workspace, question, at, mode, continue_from, UNITS
+            )
 
         topics = [
             f for f, aliases in TOPICS.items() if any(a in question for a in aliases)
         ]
         resumed = None
         followup = None
-        if len(topics) <= 1 and continue_from:
+        receipt = "电子回执" in question
+        if not receipt and len(topics) <= 1 and continue_from:
             prior = self._prior_intent(actor, continue_from, mode)
             if prior and (not topics or topics == [prior["family"]]):
                 followup = recognize(
@@ -566,6 +648,8 @@ class Harness:
         if scope_status == "deny":
             tr.log("retrieval_skipped", reason="scope_denied")
             return answer("deny", "当前无访问权限。")
+        if receipt and scope_status != "clarify":
+            return self._answer_receipt(tr, answer, actor, project, snap["seq"], at, question)
         if resumed:
             tr.log(
                 "resume_intent",

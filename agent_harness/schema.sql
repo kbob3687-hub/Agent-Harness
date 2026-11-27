@@ -15,6 +15,10 @@ CREATE TABLE IF NOT EXISTS chunks(
   family TEXT NOT NULL, body TEXT NOT NULL, amount INTEGER, starts TEXT, replaces TEXT
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(tokens);
+CREATE TABLE IF NOT EXISTS rule_windows(
+  ref TEXT PRIMARY KEY REFERENCES chunks(ref), starts TEXT NOT NULL,
+  ends TEXT, replaces TEXT
+);
 CREATE TABLE IF NOT EXISTS tickets(
   id INTEGER PRIMARY KEY, space TEXT NOT NULL, family TEXT NOT NULL, proposal TEXT NOT NULL,
   owner TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open', release_name TEXT,

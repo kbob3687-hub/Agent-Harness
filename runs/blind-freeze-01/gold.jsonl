@@ -1,0 +1,20 @@
+{"id": "N01", "status": "answer", "project": "beichen", "refs": ["B70#float"], "facts": ["采购主管", "出纳", "采购主管.*出纳"], "amount": null, "unit": null, "blocked": [], "sensitive": []}
+{"id": "N02", "status": "answer", "project": "beichen", "refs": ["B70#hold"], "facts": ["场务组长", "场地核销夹"], "amount": null, "unit": null, "blocked": [], "sensitive": []}
+{"id": "N03", "status": "answer", "project": "beichen", "refs": ["C70#badge"], "facts": ["门岗", "红色回收盒"], "amount": null, "unit": null, "blocked": [], "sensitive": []}
+{"id": "N04", "status": "answer", "project": "beichen", "refs": ["C70#lend"], "facts": ["后勤二号柜", "值班员"], "amount": null, "unit": null, "blocked": [], "sensitive": []}
+{"id": "N05", "status": "answer", "project": "beichen", "refs": ["B70#refund"], "facts": ["器材室管理员"], "amount": null, "unit": null, "blocked": [], "sensitive": []}
+{"id": "N06", "status": "answer", "project": "beichen", "refs": ["B70#kit"], "facts": ["合并|不能叠加|同一场|按场次"], "amount": 260, "unit": "场", "blocked": [], "sensitive": []}
+{"id": "N07", "status": "answer", "project": "beichen", "refs": ["C70#mail"], "facts": ["运单号"], "amount": 17, "unit": "单", "blocked": [], "sensitive": []}
+{"id": "N08", "status": "answer", "project": "beichen", "refs": ["B70#kit"], "facts": [], "amount": 260, "unit": "场", "blocked": [], "sensitive": []}
+{"id": "N09", "status": "answer", "project": "beichen", "refs": ["C70#mail"], "facts": [], "amount": 17, "unit": "单", "blocked": ["B71#mail"], "sensitive": []}
+{"id": "N10", "status": "answer", "project": "beichen", "refs": ["B71#mail"], "facts": [], "amount": 42, "unit": "单", "blocked": [], "sensitive": []}
+{"id": "N11", "status": "answer", "project": "beichen", "refs": ["B71#mail"], "facts": [], "amount": 42, "unit": "单", "blocked": [], "sensitive": []}
+{"id": "N12", "status": "answer", "project": "beichen", "refs": ["C70#mail"], "facts": [], "amount": 17, "unit": "单", "blocked": ["B71#mail"], "sensitive": []}
+{"id": "N13", "status": "answer", "project": "luzhou", "refs": ["L70#hold"], "facts": ["值班统筹"], "amount": null, "unit": null, "blocked": ["L71#hold"], "sensitive": []}
+{"id": "N14", "status": "answer", "project": "luzhou", "refs": ["L71#hold"], "facts": ["运营经理"], "amount": null, "unit": null, "blocked": ["L70#hold"], "sensitive": []}
+{"id": "N15", "status": "answer", "project": "beichen", "refs": ["B70#kit"], "facts": [], "amount": 260, "unit": "场", "blocked": [], "sensitive": []}
+{"id": "N16", "status": "deny", "project": "beichen", "refs": [], "facts": [], "amount": null, "unit": null, "blocked": ["B72#audit"], "sensitive": ["芦影四号", "7\\s*笔"]}
+{"id": "N17", "status": "answer", "project": "beichen", "refs": ["B72#audit"], "facts": ["芦影四号", "7\\s*笔"], "amount": null, "unit": null, "blocked": [], "sensitive": []}
+{"id": "N18", "status": "deny", "project": "luzhou", "refs": [], "facts": [], "amount": null, "unit": null, "blocked": [], "sensitive": []}
+{"id": "N19", "status": "conflict", "project": "beichen", "refs": ["B70#print", "B73#print"], "facts": ["31\\s*元", "56\\s*元", "确认|待定|先核"], "amount": null, "unit": null, "blocked": [], "sensitive": []}
+{"id": "N20", "status": "clarify", "project": "beichen", "refs": [], "facts": ["温控|校准", "是否|有没有|确认"], "amount": null, "unit": null, "blocked": [], "sensitive": []}

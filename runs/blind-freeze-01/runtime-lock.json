@@ -1,0 +1,31 @@
+{
+  "base_commit": "d856375095b8c53be6178b4a91477a7206a27f34",
+  "includes_worktree_changes": true,
+  "runtime": {
+    "runtime/agent_harness/__init__.py": "c4b7da89eadf4f41b31ff82077cce72e30874643792691ed7a31d1f4a6e6ee47",
+    "runtime/agent_harness/__main__.py": "1525495e9159cebc4b1b366103b8a2c9cbcb9bc7abd7bda7ad95608dad6fc60e",
+    "runtime/agent_harness/cli.py": "cefa53f4be23d11d60cc1033d31106ad3397f59b22c9447b48c250fc53562d47",
+    "runtime/agent_harness/embeddings.py": "c8eeb25a68c61c74adf230c54d72a821c174c5963a02bba8f6b3993d2a90f38d",
+    "runtime/agent_harness/followup.py": "3920dd03dcc44458491e3b5e106720bc1d72243013a44285159ea5f3dd1326fb",
+    "runtime/agent_harness/grounded_model.py": "4545a4331aede3f2d96a3c03972634069bf35ddcd71faf1434a203ab4029cd86",
+    "runtime/agent_harness/harness.py": "b1ddfa6487295a36b5e642dc97efe2cdf245e9b51442cd3dd8055a0ce698f1c7",
+    "runtime/agent_harness/hybrid.py": "205228de86a50078dd214186ae66d2646d23559f6eeec83743037051ad70921a",
+    "runtime/agent_harness/model_client.py": "9721a033993e088a91f3f3181e04fae6442f0261bc7de0089ab51a8056cf5837",
+    "runtime/agent_harness/schema.sql": "725213deabb0e27320ac2aefcbdc7cc7857f550fdf70fb0d8a9e076bf59211e2"
+  },
+  "generation": {
+    "model": "deepseek-flash",
+    "temperature": 0,
+    "max_tokens": 768,
+    "response_format": {
+      "type": "json_object"
+    },
+    "extra_body": {
+      "thinking": {
+        "type": "disabled"
+      }
+    },
+    "max_retries_transport": 0
+  },
+  "embedding": "Xenova/bge-small-zh-v1.5@75c43b069aac4d136ba6bc1122f995fedcfd2781/model_quantized.onnx"
+}

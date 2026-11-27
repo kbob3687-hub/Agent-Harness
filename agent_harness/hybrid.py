@@ -1,0 +1,522 @@
+"""Scoped hybrid retrieval and evidence validation for open-ended questions."""
+
+from collections import defaultdict
+from datetime import datetime
+import re
+
+from .followup import recognize
+from . import tool_agent
+
+
+SIGNED = ("sop", "policy")
+DAY = r"(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]"
+CLOCK = r"(?:\s*(\d{1,2}):(\d{2}))?"
+RANGE = re.compile(DAY + CLOCK + r"\s*(?:至|到)\s*" + DAY + CLOCK)
+START = re.compile(DAY + CLOCK + r"\s*起")
+REPLACES = re.compile(r"替代\s*([A-Z]\d+#[a-z]+)")
+AUDIENCE = re.compile(r"[\u4e00-\u9fff]{2}专阅")
+
+
+def index_windows(db, tz, instant):
+    """Backfill pre-existing databases and index new releases in their transaction."""
+    rows = db.execute(
+        """SELECT c.*,d.source_type,d.recorded_on FROM chunks c JOIN docs d ON c.doc=d.id
+           LEFT JOIN rule_windows w ON w.ref=c.ref WHERE w.ref IS NULL"""
+    ).fetchall()
+    inserts = []
+    for row in rows:
+        recorded = instant(row["recorded_on"] + "T00:00:00+08:00")
+        starts, ends, replaces = recorded, None, None
+        if row["source_type"] in SIGNED:
+            year = int(row["recorded_on"][:4])
+
+            def boundary(groups):
+                month, day, hour, minute = (int(item or 0) for item in groups)
+                return instant(
+                    datetime(year, month, day, hour, minute, tzinfo=tz).isoformat()
+                )
+
+            if window := RANGE.search(row["body"]):
+                starts = max(recorded, boundary(window.groups()[:4]))
+                ends = boundary(window.groups()[4:])
+                if ends <= starts:
+                    raise ValueError(f"{row['ref']} 生效区间无效")
+            elif start := START.search(row["body"]):
+                starts = max(recorded, boundary(start.groups()))
+            if row["starts"]:
+                starts = max(starts, row["starts"])
+            parent = REPLACES.search(row["body"])
+            replaces = row["replaces"] or (parent[1] if parent else None)
+        inserts.append((row["ref"], starts, ends, replaces))
+    db.executemany("INSERT OR IGNORE INTO rule_windows VALUES(?,?,?,?)", inserts)
+
+
+def _audience_denied(harness, actor, snap, project, at, question):
+    """Use audience labels in the manifest only; protected bodies are never queried."""
+    labels = set(AUDIENCE.findall(question))
+    if not labels:
+        return False
+    for doc in harness.docs.values():
+        if (
+            doc["space"] in (project, "team")
+            and doc["visibility"] == "allowlist"
+            and labels.intersection(AUDIENCE.findall(doc["title"]))
+            and doc["recorded_on"] <= at[:10]
+            and doc["release"] in ("R0", snap["name"])
+            and actor not in doc.get("allowed_users", [])
+        ):
+            return True
+    return False
+
+
+def _pool(harness, actor, snap, project, at):
+    scope, params = harness._readable(actor, snap["seq"], project)
+    rows = harness.db.execute(
+        """WITH eligible AS (
+           SELECT c.*,d.space,d.source_type,d.recorded_on,d.digest,
+                  w.starts AS valid_from,w.ends AS valid_until,w.replaces AS predecessor
+           FROM chunks c JOIN docs d ON c.doc=d.id JOIN rule_windows w ON c.ref=w.ref"""
+        + scope
+        + """ AND w.starts<=? AND (w.ends IS NULL OR ?<w.ends)
+           )
+           SELECT e.* FROM eligible e WHERE NOT EXISTS (
+             SELECT 1 FROM eligible newer WHERE newer.predecessor=e.ref
+               AND newer.space=e.space AND newer.family=e.family
+           ) ORDER BY e.ref""",
+        (*params, at, at),
+    ).fetchall()
+    return rows, scope, params
+
+
+def _retrieve(harness, trace, embedder, query, rows, scope, params, use_vector):
+    if not rows:
+        trace.log("retrieve", method="scoped_empty", candidates=[])
+        return []
+    by_ref = {row["ref"]: row for row in rows}
+    marks = ",".join("?" for _ in rows)
+    keyword = harness._rank(
+        query, scope + f" AND c.ref IN ({marks})", (*params, *by_ref)
+    )
+    ranked = [[(row["ref"], row["score"]) for row in keyword]]
+    method = "FTS5/BM25"
+    if use_vector:
+        if embedder is None:
+            raise ValueError("混合检索需要本地 BGE 向量模型")
+        scores = embedder.scores(query, [row["body"] for row in rows])
+        ranked.append(
+            sorted(
+                zip(by_ref, scores, strict=True), key=lambda item: (-item[1], item[0])
+            )[:12]
+        )
+        method += "+BGE/cosine+RRF"
+    fused = defaultdict(float)
+    for channel in ranked:
+        for rank, (ref, _) in enumerate(channel, 1):
+            fused[ref] += 1 / (60 + rank)
+    references = sorted(fused, key=lambda ref: (-fused[ref], ref))[:12]
+    candidate_families = {by_ref[ref]["family"] for ref in references}
+    # Include active peers in a recalled family so the model sees contradictory evidence too.
+    references.extend(
+        ref
+        for ref, row in by_ref.items()
+        if ref not in references
+        and row["family"] in candidate_families
+        and row["source_type"] in SIGNED
+    )
+    trace.log(
+        "retrieve",
+        method=method,
+        embedding=embedder.name if use_vector else None,
+        eligible_count=len(rows),
+        bm25=ranked[0],
+        vector=ranked[1] if use_vector else [],
+        candidates=[
+            dict(ref=ref, space=by_ref[ref]["space"], rrf=fused[ref])
+            for ref in references
+        ],
+    )
+    return [by_ref[ref] for ref in references]
+
+
+def _lineage(harness, scope, params, row, at):
+    """Return readable predecessor metadata without exposing superseded text."""
+    chain, seen = [], {row["ref"]}
+    predecessor = row["predecessor"]
+    while predecessor and predecessor not in seen and len(chain) < 6:
+        previous = harness.db.execute(
+            "SELECT c.ref,w.starts AS valid_from,w.replaces AS predecessor FROM chunks c"
+            " JOIN docs d ON c.doc=d.id JOIN rule_windows w ON w.ref=c.ref"
+            + scope
+            + " AND c.ref=? AND w.starts<=? AND d.space=? AND c.family=?",
+            (*params, predecessor, at, row["space"], row["family"]),
+        ).fetchone()
+        if previous is None:
+            break
+        seen.add(predecessor)
+        chain.append({"ref": previous["ref"], "valid_from": previous["valid_from"]})
+        predecessor = previous["predecessor"]
+    return chain
+
+
+def _grounded(output, candidates):
+    if output.get("status") not in ("answer", "clarify", "need_evidence"):
+        return False
+    refs = output.get("citations", [])
+    if any(ref not in candidates for ref in refs):
+        return False
+    if output.get("status") != "answer":
+        return output.get("amount") is None and output.get("unit") is None
+    quotes = output.get("quotes")
+    if not isinstance(quotes, list) or not all(
+        isinstance(item, dict)
+        and isinstance(item.get("ref"), str)
+        and item["ref"] in refs
+        and isinstance(item.get("quote"), str)
+        and len(item["quote"].strip()) >= 2
+        and item["quote"].strip() in candidates[item["ref"]]["body"]
+        for item in quotes
+    ):
+        return False
+    if {item["ref"] for item in quotes} != set(refs):
+        return False
+    authoritative = [ref for ref in refs if candidates[ref]["source_type"] in SIGNED]
+    topic = output.get("topic_ref")
+    if topic not in authoritative:
+        return False
+    amount, unit = output.get("amount"), output.get("unit")
+    row = candidates[topic]
+    if amount is None:
+        return unit is None and not re.search(r"\d+\s*元", output["answer"])
+    return (
+        type(amount) is int
+        and isinstance(unit, str)
+        and bool(unit.strip())
+        and (row["amount"] is None or row["amount"] == amount)
+        and re.search(rf"(?<!\d){amount}\s*元", row["body"]) is not None
+        and all(
+            any(
+                re.search(rf"(?<!\d){int(value)}\s*元", candidates[ref]["body"])
+                for ref in refs
+            )
+            for value in re.findall(r"(\d+)\s*元", output["answer"])
+        )
+    )
+
+
+def _conflict(harness, trace, answer, project, topic, rows, units, on_conflict=None):
+    same = [
+        row
+        for row in rows
+        if row["family"] == topic["family"]
+        and row["space"] == topic["space"] == project
+        and row["source_type"] == "sop"
+        and row["amount"] is not None
+    ]
+    if len({row["amount"] for row in same}) < 2:
+        return None
+    family = topic["family"]
+    refs = [row["ref"] for row in same]
+    ticket, owner, decision = harness._ticket(
+        project, family, "confirm", "同级条款冲突 " + " / ".join(refs)
+    )
+    harness.db.executemany(
+        "INSERT OR IGNORE INTO ticket_evidence(ticket,ref) VALUES(?,?)",
+        [(ticket, ref) for ref in refs],
+    )
+    _log_evidence(trace, same)
+    trace.log(
+        "conflict_ticket",
+        ticket=ticket,
+        owner=owner,
+        decision=decision,
+        evidence_ids=refs,
+    )
+    alternatives = "；".join(
+        f"{row['ref']} 为 {row['amount']} 元/{units[family]}" for row in same
+    )
+    if on_conflict:
+        on_conflict("rule_conflict")
+    return answer(
+        "conflict",
+        f"发现同级有效条款冲突：{alternatives}。已交给{owner}确认。",
+        refs,
+        family=family,
+        ticket=ticket,
+        owner=owner,
+    )
+
+
+def _log_evidence(trace, rows):
+    for row in rows:
+        trace.log(
+            "evidence", ref=row["ref"], quote=row["body"], source_sha256=row["digest"]
+        )
+
+
+def _verified_limit(output, topic, units):
+    """Allow a source-only answer when generated prose fails but the signed amount checks out."""
+    family = topic["family"]
+    quotes = output.get("quotes")
+    return (
+        output["status"] == "answer"
+        and topic["source_type"] == "sop"
+        and topic["amount"] is not None
+        and family in units
+        and type(output.get("amount")) is int
+        and output["amount"] == topic["amount"]
+        and output.get("unit") == units[family]
+        and topic["ref"] in output["citations"]
+        and isinstance(quotes, list)
+        and any(
+            isinstance(item, dict)
+            and item.get("ref") == topic["ref"]
+            and isinstance(item.get("quote"), str)
+            and item["quote"].strip() in topic["body"]
+            and re.search(rf"(?<!\d){topic['amount']}\s*元", item["quote"])
+            for item in quotes
+        )
+    )
+
+
+def ask(
+    harness, trace, snap, actor, workspace, question, at, mode, continue_from, units
+):
+    original_at = at
+    prior = harness._prior_intent(actor, continue_from, mode) if continue_from else None
+    names = [
+        space["name"] for key, space in harness.m["spaces"].items() if key != "team"
+    ]
+    followup = None
+    if prior:
+        # Only a previous user query is reused, never previous retrieved text or answers.
+        terms = tuple(set(re.findall(r"[\u4e00-\u9fff]{2,}", prior.get("query", ""))))
+        followup = recognize(question, names, prior.get("family"), at, terms)
+    previous_project = (
+        prior["project"]
+        if followup and workspace in (None, prior["workspace"])
+        else None
+    )
+    project, scope_status = harness._scope(actor, workspace, question, previous_project)
+    trace.log("scope", decision=scope_status, project=project)
+
+    def answer(status, message, refs=(), renderer="local_template", **fields):
+        trace.log("render", renderer=renderer, evidence_ids=list(refs))
+        return trace.finish(
+            harness.db,
+            status=status,
+            answer=message,
+            citations=list(refs),
+            space=project,
+            as_of=at,
+            release=snap["name"],
+            **fields,
+        )
+
+    if scope_status == "deny":
+        trace.log("retrieval_skipped", reason="scope_denied")
+        return answer("deny", "当前无访问权限。")
+    if scope_status == "clarify":
+        trace.data["continuation"] = {"family": None, "query": question}
+        return answer("clarify", "请指定本次查询的一个项目。")
+    query = question
+    if followup:
+        trace.log(
+            "resume_intent",
+            source_run_id=continue_from,
+            previous_project=prior["project"],
+            project=project,
+        )
+        if followup.date_error:
+            return answer("clarify", "请指定一个有效的查询日期和时刻。")
+        reason = "caller_as_of"
+        if followup.requested_date:
+            at, reason = followup.requested_date, "explicit_date"
+        elif followup.after_effective:
+            scope, params = harness._readable(actor, snap["seq"], project)
+            dates = harness.db.execute(
+                "SELECT DISTINCT w.starts FROM chunks c JOIN docs d ON c.doc=d.id "
+                "JOIN rule_windows w ON c.ref=w.ref"
+                + scope
+                + " AND c.family=? AND d.space=? AND d.source_type='sop' AND w.starts>?",
+                (*params, prior["family"], project, prior["as_of"]),
+            ).fetchall()
+            if len(dates) != 1:
+                trace.log("resolve_as_of", reason="ambiguous_or_missing_effective_at")
+                return answer("clarify", "当前快照缺少唯一的新规生效时点，请指定日期。")
+            at, reason = dates[0]["starts"], "signed_effective_at"
+            if original_at != prior["asked_as_of"] and original_at >= at:
+                at, reason = original_at, "caller_after_effective_at"
+        elif followup.same_time or original_at == prior["asked_as_of"]:
+            at, reason = prior["as_of"], "previous_as_of"
+        trace.log(
+            "resolve_as_of", reason=reason, as_of=at, previous_as_of=prior["as_of"]
+        )
+        trace.data["request"].update(asked_as_of=original_at, as_of=at)
+        query = " ".join((question, prior.get("query", "")))
+    if _audience_denied(harness, actor, snap, project, at, question):
+        trace.log("retrieval_skipped", reason="document_scope_denied")
+        return answer("deny", "当前无权限读取所请求的专阅资料。")
+    rows, scope, params = _pool(harness, actor, snap, project, at)
+    found = _retrieve(
+        harness, trace, harness.embedder, query, rows, scope, params, mode == "hybrid"
+    )
+    trace.data["continuation"] = {
+        "family": prior.get("family") if followup else None,
+        "query": prior.get("query", question) if followup else question,
+    }
+    if not found and mode != "tool_agent":
+        return answer("need_evidence", "当前项目在该时点缺少可用依据。")
+    if "电子回执" in question and (
+        mode == "tool_agent" or any(row["family"] == "receipt" for row in found)
+    ):
+        return harness._answer_receipt(
+            trace, answer, actor, project, snap["seq"], at, question, rows=rows
+        )
+
+    evidence = [
+        {
+            **harness._evidence(row),
+            "valid_from": row["valid_from"],
+            "valid_until": row["valid_until"],
+        }
+        for row in found
+    ]
+    candidates = {row["ref"]: row for row in found}
+    context = {
+        "question": question,
+        "as_of": at,
+        "resolved_project": harness.m["spaces"][project]["name"],
+    }
+    if followup:
+        context["prior_question"] = prior.get("query", "")
+    harness.db.commit()
+
+    def validate(output, candidates, proposed=None, tools_used=None):
+        def stop(reason):
+            if tools_used is not None:
+                trace.log(
+                    "agent_stop",
+                    reason=reason,
+                    tool_calls=tools_used,
+                    read_refs=sorted(candidates),
+                )
+
+        if output:
+            ref = output.get("topic_ref")
+            topic = candidates.get(ref) if isinstance(ref, str) else None
+            if topic:
+                trace.log(
+                    "intent",
+                    selected_ref=ref,
+                    family=topic["family"],
+                    method="model_evidence_selection",
+                )
+                trace.data["continuation"]["family"] = topic["family"]
+                conflict = _conflict(
+                    harness,
+                    trace,
+                    answer,
+                    project,
+                    topic,
+                    rows,
+                    units,
+                    on_conflict=stop,
+                )
+                if conflict:
+                    return conflict
+            unit_ok = (
+                not topic
+                or output.get("amount") is None
+                or (
+                    topic["family"] not in units
+                    or output.get("unit") == units[topic["family"]]
+                )
+            )
+            if topic and unit_ok and _grounded(output, candidates):
+                status, refs = output["status"], output["citations"]
+                fields = {"family": topic["family"], "model_status": "accepted"}
+                if status == "answer":
+                    fields.update(amount=output.get("amount"), unit=output.get("unit"))
+                if status == "need_evidence" and proposed == ref:
+                    ticket, owner, decision = harness._ticket(
+                        project,
+                        topic["family"],
+                        "supplement",
+                        f"补充 {ref} 对应的正式依据",
+                    )
+                    harness.db.execute(
+                        "INSERT OR IGNORE INTO ticket_evidence(ticket,ref) VALUES(?,?)",
+                        (ticket, ref),
+                    )
+                    fields.update(ticket=ticket, owner=owner)
+                    trace.log(
+                        "supplement_ticket",
+                        ticket=ticket,
+                        owner=owner,
+                        decision=decision,
+                        evidence_ids=[ref],
+                    )
+                _log_evidence(trace, [candidates[r] for r in refs])
+                trace.log(
+                    "model_validation",
+                    decision="accepted",
+                    scope_checked=True,
+                    quote_checked=status == "answer",
+                )
+                stop(f"validated_{status}")
+                return answer(
+                    status,
+                    output["answer"],
+                    refs,
+                    renderer="validated_grounded_model",
+                    **fields,
+                )
+            problem = "scope_or_quote_validation_failed"
+            if topic and _verified_limit(output, topic, units):
+                trace.log(
+                    "model_validation", decision="source_only_fallback", reason=problem
+                )
+                _log_evidence(trace, [topic])
+                stop("verified_signed_source")
+                return answer(
+                    "answer",
+                    topic["body"],
+                    [topic["ref"]],
+                    family=topic["family"],
+                    amount=topic["amount"],
+                    unit=units[topic["family"]],
+                    renderer="verified_signed_source",
+                    model_status="source_only_fallback",
+                )
+        return None
+
+    if mode == "tool_agent":
+        result = tool_agent.run(
+            harness,
+            trace,
+            context,
+            found,
+            rows,
+            lambda value: _retrieve(
+                harness, trace, None, value, rows, scope, params, False
+            ),
+            lambda row: _lineage(harness, scope, params, row, at),
+            validate,
+        )
+        if result is not None:
+            return result
+        return answer("need_evidence", "暂时无法从当前证据验证答案。")
+
+    correction = None
+    for _ in range(2):
+        output, problem = harness.model.generate(trace, context, evidence, correction)
+        if output:
+            result = validate(output, candidates)
+            if result is not None:
+                return result
+            problem = "scope_or_quote_validation_failed"
+        trace.log("model_validation", decision="rejected", reason=problem)
+        if problem == "provider_error":
+            break
+        correction = "按系统的 JSON 格式返回 topic_ref、有效引用和逐字引文。缺关键适用条件请先提问。"
+    return answer("need_evidence", "暂时无法从当前证据验证答案。", model_status=problem)

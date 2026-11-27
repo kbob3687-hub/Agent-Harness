@@ -1,0 +1,107 @@
+{
+  "checks": {
+    "上传位置": true,
+    "纸本与受理编号": true,
+    "午餐改写未误入额度": true,
+    "遗失时不确认可替代": true,
+    "Owner补证单复用": true,
+    "不推广到住宿": true,
+    "无权限时未检索": true,
+    "签发前不引用": true
+  },
+  "results": {
+    "D01": {
+      "status": "answer",
+      "answer": "报销餐费、交通费时，电子回执须上传到活动报销单的「附件」栏，提交后保留受理编号。无需另交纸本。",
+      "citations": [
+        "G02#receipt"
+      ],
+      "space": "qinghe",
+      "as_of": "2026-11-22T10:00:00.000000+08:00",
+      "release": "R0",
+      "family": "receipt"
+    },
+    "D03": {
+      "status": "answer",
+      "answer": "报销餐费、交通费时，电子回执须上传到活动报销单的「附件」栏，提交后保留受理编号。无需另交纸本。",
+      "citations": [
+        "G02#receipt"
+      ],
+      "space": "yunfan",
+      "as_of": "2026-11-22T10:00:00.000000+08:00",
+      "release": "R0",
+      "family": "receipt"
+    },
+    "改写": {
+      "status": "answer",
+      "answer": "报销餐费、交通费时，电子回执须上传到活动报销单的「附件」栏，提交后保留受理编号。无需另交纸本。",
+      "citations": [
+        "G02#receipt"
+      ],
+      "space": "qinghe",
+      "as_of": "2026-11-22T10:00:00.000000+08:00",
+      "release": "R0",
+      "family": "receipt"
+    },
+    "遗失": {
+      "status": "need_evidence",
+      "answer": "现有条款只说明正常提交方式。缺少确认回执异常如何处理的依据，已交给林岚补证。",
+      "citations": [],
+      "space": "qinghe",
+      "as_of": "2026-11-22T10:00:00.000000+08:00",
+      "release": "R0",
+      "family": "receipt",
+      "ticket": 1,
+      "owner": "林岚"
+    },
+    "遗失改写": {
+      "status": "need_evidence",
+      "answer": "现有条款只说明正常提交方式。缺少确认回执异常如何处理的依据，已交给林岚补证。",
+      "citations": [],
+      "space": "qinghe",
+      "as_of": "2026-11-22T10:00:00.000000+08:00",
+      "release": "R0",
+      "family": "receipt",
+      "ticket": 1,
+      "owner": "林岚"
+    },
+    "其他费用": {
+      "status": "clarify",
+      "answer": "目前的电子回执条款适用于餐费和交通费。请确认要查询的费用类型。",
+      "citations": [],
+      "space": "qinghe",
+      "as_of": "2026-11-22T10:00:00.000000+08:00",
+      "release": "R0",
+      "family": "receipt"
+    },
+    "越权": {
+      "status": "deny",
+      "answer": "当前无访问权限。",
+      "citations": [],
+      "space": null,
+      "as_of": "2026-11-22T10:00:00.000000+08:00",
+      "release": "R0"
+    },
+    "早于签发": {
+      "status": "need_evidence",
+      "answer": "该时点缺少可唯一确认的团队通用电子回执条款。",
+      "citations": [],
+      "space": "qinghe",
+      "as_of": "2026-10-31T23:59:59.000000+08:00",
+      "release": "R0",
+      "family": "receipt"
+    }
+  },
+  "tickets": [
+    {
+      "id": 1,
+      "space": "qinghe",
+      "family": "receipt",
+      "proposal": "核实回执缺失时的补交或替代凭证要求",
+      "owner": "林岚",
+      "status": "open",
+      "release_name": null,
+      "kind": "supplement"
+    }
+  ]
+}

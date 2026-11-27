@@ -46,16 +46,31 @@ def signed_limits(db):
     ).fetchone()[0]
 
 
+def model_evidence(trace):
+    for event in trace["events"]:
+        if event["step"] != "model_input":
+            continue
+        if trace["request"].get("mode") != "tool_agent":
+            yield from json.loads(event["messages"][-1]["content"])["evidence"]
+            continue
+        for message in event["messages"]:
+            if message["role"] not in ("user", "tool"):
+                continue
+            try:
+                payload = json.loads(message["content"])
+            except json.JSONDecodeError:
+                continue
+            yield from payload.get("initial_clues", payload.get("clues", []))
+            if "ref" in payload and "body" in payload:
+                yield payload
+
+
 def evaluate(trace, target, mode, readable, tickets, new_limits, previous_results):
     result = trace["result"]
     model_inputs = [
         event for event in trace["events"] if event["step"] == "model_input"
     ]
-    evidence = [
-        row
-        for event in model_inputs
-        for row in json.loads(event["messages"][-1]["content"])["evidence"]
-    ]
+    evidence = list(model_evidence(trace))
     refs = set(result.get("citations", []))
     checks = {
         "状态": result["status"] == target["status"],

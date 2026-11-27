@@ -1,0 +1,28 @@
+{
+  "files": {
+    "gold.jsonl": "1cbe478831b0977777c06dd42b7d252d579e7db2affe0b602565aa8cb4a56ee0",
+    "inputs.jsonl": "9fc040736cecff81ed5a001d1a4ff6bc05b870e2b7bee2d5d84ab6ec33cbc840",
+    "pack/config/manifest.json": "5543a1d517fcb2a3a882d80376e9955d03c167bea94e6ef456ec29e4dccf56bd",
+    "pack/corpus/R0/B70.md": "4d427ec03d512e1cd33858f75d8b32c1c607ce0eccd55e7da96c7a704bd6a66a",
+    "pack/corpus/R0/B71.md": "820ae7c2f859b505666b4c12efbc0eb303f1d13dcc3385a9deeddbd401fd1b2d",
+    "pack/corpus/R0/B72.md": "6fe1dad9c0497a3e8070d88f1876030bf4862d283d771b2354af84705d978b48",
+    "pack/corpus/R0/B73.md": "698962bacb99d53ed2c8011f6d16ff43742a59d213e49df7a1971757edd7bf53",
+    "pack/corpus/R0/B74.md": "f1aee2813e5a0a5ff43a760c1bc9d11bad42c78ce35c7a52f02a726cfed50343",
+    "pack/corpus/R0/C70.md": "7d8ba0c6911c66d225e6cb6909d21c28353e7517a09ff25ff1f82f7af0c9d0ee",
+    "pack/corpus/R0/L70.md": "19663b27a873db6956f7060029cdca062519ea55f8c1d7349a50fabf65d44b20",
+    "pack/corpus/R0/L71.md": "b47651d7cd955a0162b8edfeca9eeded9dab733e0ab5720d2e781d7e11a8d5dd",
+    "pack/corpus/R0/L72.md": "c193dfc5f531615f89c3b8c01ba4668ecac2d3c3f4fc8d6ffbb815d977256e8b",
+    "runner.py": "4623151fee1d39be91fe24361b672fafaf8e2f2a4ebd095a2a7b417478f39be7",
+    "runtime-lock.json": "f13426fc362c1f72aa71b1357b5b43c7727a77b40ccb77292f52ac38437b2fcb",
+    "scoring.md": "4789261ab16fe13f9e6b53fcb61c8350182f07e5c6466a84058b5c3e54673110"
+  },
+  "dependencies": {
+    "numpy": "2.5.4",
+    "openai": "1.109.1",
+    "onnxruntime": "1.20.1",
+    "tokenizers": "0.23.3",
+    "huggingface-hub": "1.33.0"
+  },
+  "python": "3.12.4",
+  "sqlite": "3.45.3"
+}

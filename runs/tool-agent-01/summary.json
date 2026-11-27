@@ -1,0 +1,25 @@
+{
+  "regressions": {
+    "passed": 16,
+    "total": 16,
+    "receipts_pass": true
+  },
+  "scoped_bm25": {
+    "passed": 1,
+    "total": 6,
+    "decisive_evidence": 2,
+    "request_count": 6,
+    "tool_count": 0,
+    "total_tokens": 8997,
+    "median_ms": 1016.3
+  },
+  "tool_agent": {
+    "passed": 6,
+    "total": 6,
+    "decisive_evidence": 6,
+    "request_count": 13,
+    "tool_count": 12,
+    "total_tokens": 20936,
+    "median_ms": 1467.6
+  }
+}

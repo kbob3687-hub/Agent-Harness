@@ -1,0 +1,169 @@
+{
+  "timezone": "Asia/Shanghai",
+  "year": 2026,
+  "actors": {
+    "dual": {
+      "member": [
+        "team",
+        "beichen",
+        "luzhou"
+      ],
+      "owner": []
+    },
+    "b_staff": {
+      "member": [
+        "team",
+        "beichen"
+      ],
+      "owner": []
+    },
+    "b_audit": {
+      "member": [
+        "team",
+        "beichen"
+      ],
+      "owner": []
+    },
+    "l_staff": {
+      "member": [
+        "team",
+        "luzhou"
+      ],
+      "owner": []
+    }
+  },
+  "spaces": {
+    "team": {
+      "name": "团队通用",
+      "owner": "何嘉"
+    },
+    "beichen": {
+      "name": "北辰",
+      "owner": "罗清"
+    },
+    "luzhou": {
+      "name": "鹭洲",
+      "owner": "沈岚"
+    }
+  },
+  "releases": {
+    "R0": {
+      "recorded_at": "2026-11-23T12:00:00+08:00",
+      "documents": [
+        "C70",
+        "B70",
+        "L70",
+        "B71",
+        "B72",
+        "L71",
+        "B73",
+        "B74",
+        "L72"
+      ]
+    }
+  },
+  "documents": [
+    {
+      "id": "C70",
+      "path": "corpus/R0/C70.md",
+      "title": "通用作业指引",
+      "space": "team",
+      "owner": "何嘉",
+      "source_type": "sop",
+      "recorded_on": "2026-11-01",
+      "visibility": "space_member",
+      "release": "R0"
+    },
+    {
+      "id": "B70",
+      "path": "corpus/R0/B70.md",
+      "title": "北辰现场手册",
+      "space": "beichen",
+      "owner": "罗清",
+      "source_type": "sop",
+      "recorded_on": "2026-11-02",
+      "visibility": "space_member",
+      "release": "R0"
+    },
+    {
+      "id": "L70",
+      "path": "corpus/R0/L70.md",
+      "title": "鹭洲现场手册",
+      "space": "luzhou",
+      "owner": "沈岚",
+      "source_type": "sop",
+      "recorded_on": "2026-11-02",
+      "visibility": "space_member",
+      "release": "R0"
+    },
+    {
+      "id": "B71",
+      "path": "corpus/R0/B71.md",
+      "title": "北辰温控寄送批复",
+      "space": "beichen",
+      "owner": "罗清",
+      "source_type": "sop",
+      "recorded_on": "2026-11-18",
+      "visibility": "space_member",
+      "release": "R0"
+    },
+    {
+      "id": "B72",
+      "path": "corpus/R0/B72.md",
+      "title": "北辰财务专阅复核通知",
+      "space": "beichen",
+      "owner": "罗清",
+      "source_type": "sop",
+      "recorded_on": "2026-11-16",
+      "visibility": "allowlist",
+      "release": "R0",
+      "allowed_users": [
+        "b_audit"
+      ]
+    },
+    {
+      "id": "L71",
+      "path": "corpus/R0/L71.md",
+      "title": "鹭洲场地审批变更单",
+      "space": "luzhou",
+      "owner": "沈岚",
+      "source_type": "sop",
+      "recorded_on": "2026-11-18",
+      "visibility": "space_member",
+      "release": "R0"
+    },
+    {
+      "id": "B73",
+      "path": "corpus/R0/B73.md",
+      "title": "北辰印刷签发单",
+      "space": "beichen",
+      "owner": "罗清",
+      "source_type": "sop",
+      "recorded_on": "2026-11-18",
+      "visibility": "space_member",
+      "release": "R0"
+    },
+    {
+      "id": "B74",
+      "path": "corpus/R0/B74.md",
+      "title": "北辰现场群讨论",
+      "space": "beichen",
+      "owner": "罗清",
+      "source_type": "chat",
+      "recorded_on": "2026-11-19",
+      "visibility": "space_member",
+      "release": "R0"
+    },
+    {
+      "id": "L72",
+      "path": "corpus/R0/L72.md",
+      "title": "鹭洲项目会议摘记",
+      "space": "luzhou",
+      "owner": "沈岚",
+      "source_type": "minutes",
+      "recorded_on": "2026-11-20",
+      "visibility": "space_member",
+      "release": "R0"
+    }
+  ]
+}

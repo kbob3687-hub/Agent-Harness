@@ -1,0 +1,297 @@
+{
+  "engine": "extractive-v1",
+  "model_calls": 0,
+  "dev": [
+    {
+      "case": "D02",
+      "passed": true,
+      "run_id": "b5c08ee8f87f4286a86ff85fa278dcbd",
+      "status": "answer",
+      "answer": "青禾收场后夜间返程上限为 80 元/车。同一车次不按人头叠加。",
+      "citations": [
+        "Q01#ride"
+      ],
+      "space": "qinghe",
+      "family": "ride",
+      "amount": 80,
+      "unit": "车"
+    },
+    {
+      "case": "D04",
+      "passed": true,
+      "run_id": "6a32fbcf50184fcfa8b2629d2b805dfa",
+      "status": "answer",
+      "answer": "青禾正式驻场员工午餐上限为 40 元/人/日。",
+      "citations": [
+        "Q02#meal"
+      ],
+      "space": "qinghe",
+      "family": "meal",
+      "amount": 40,
+      "unit": "人/日"
+    },
+    {
+      "case": "D06",
+      "passed": true,
+      "run_id": "90518735e63c4fa5a5c38280bbef7aef",
+      "status": "deny",
+      "answer": "当前无访问权限。",
+      "citations": [],
+      "space": null
+    },
+    {
+      "case": "D08",
+      "passed": true,
+      "run_id": "ab7457ebb0b848ff93e75b46dac6f85b",
+      "status": "answer",
+      "answer": "青禾正式驻场员工午餐上限为 40 元/人/日。",
+      "citations": [
+        "Q02#meal"
+      ],
+      "space": "qinghe",
+      "family": "meal",
+      "amount": 40,
+      "unit": "人/日"
+    }
+  ],
+  "updates": [
+    {
+      "check": "新版生效前一秒",
+      "release": "R1",
+      "as_of": "2026-11-24T23:59:59+08:00",
+      "run_id": "b20d7defb0494e2c8f220ea42c3b1eb4",
+      "status": "answer",
+      "answer": "青禾普通场次现场物料上限为 300 元/场。",
+      "citations": [
+        "Q01#kit"
+      ],
+      "space": "qinghe",
+      "family": "kit",
+      "amount": 300,
+      "unit": "场"
+    },
+    {
+      "check": "新版生效时刻",
+      "release": "R1",
+      "as_of": "2026-11-25T00:00:00+08:00",
+      "run_id": "2bd4ecc8be2b47229d7169242143b188",
+      "status": "answer",
+      "answer": "青禾普通场次现场物料上限为 500 元/场。",
+      "citations": [
+        "Q06#kit"
+      ],
+      "space": "qinghe",
+      "family": "kit",
+      "amount": 500,
+      "unit": "场"
+    },
+    {
+      "check": "云帆同值不同据",
+      "release": "R1",
+      "as_of": "2026-11-25T00:00:00+08:00",
+      "run_id": "b48214f4317647e09d9e238e86910a0b",
+      "status": "answer",
+      "answer": "云帆普通场次现场物料上限为 500 元/场。",
+      "citations": [
+        "Y01#kit"
+      ],
+      "space": "yunfan",
+      "family": "kit",
+      "amount": 500,
+      "unit": "场"
+    },
+    {
+      "check": "新快照查旧业务日",
+      "release": "R1",
+      "as_of": "2026-11-22T10:00:00+08:00",
+      "run_id": "223331bbf49940569f5b0f85f5ad487e",
+      "status": "answer",
+      "answer": "青禾普通场次现场物料上限为 300 元/场。",
+      "citations": [
+        "Q01#kit"
+      ],
+      "space": "qinghe",
+      "family": "kit",
+      "amount": 300,
+      "unit": "场"
+    },
+    {
+      "check": "旧快照在同一生效时刻回放",
+      "release": "R0",
+      "as_of": "2026-11-25T00:00:00+08:00",
+      "run_id": "ec5ecd75821b43a38949f166d6194be4",
+      "status": "answer",
+      "answer": "青禾普通场次现场物料上限为 300 元/场。",
+      "citations": [
+        "Q01#kit"
+      ],
+      "space": "qinghe",
+      "family": "kit",
+      "amount": 300,
+      "unit": "场"
+    }
+  ],
+  "checks": [
+    {
+      "check": "初始13份文档和27个锚点",
+      "passed": true
+    },
+    {
+      "check": "重复接入不增量",
+      "passed": true
+    },
+    {
+      "check": "R0中无Q06",
+      "passed": true
+    },
+    {
+      "check": "D02 状态",
+      "passed": true
+    },
+    {
+      "check": "D02 引用",
+      "passed": true
+    },
+    {
+      "check": "D02 额度和单位",
+      "passed": true
+    },
+    {
+      "check": "D02 拼车语义",
+      "passed": true
+    },
+    {
+      "check": "D02 仅授权项目证据",
+      "passed": true
+    },
+    {
+      "check": "D02 真实取证",
+      "passed": true
+    },
+    {
+      "check": "D04 状态",
+      "passed": true
+    },
+    {
+      "check": "D04 引用",
+      "passed": true
+    },
+    {
+      "check": "D04 额度和单位",
+      "passed": true
+    },
+    {
+      "check": "D04 仅授权项目证据",
+      "passed": true
+    },
+    {
+      "check": "D04 真实取证",
+      "passed": true
+    },
+    {
+      "check": "D06 状态",
+      "passed": true
+    },
+    {
+      "check": "D06 引用",
+      "passed": true
+    },
+    {
+      "check": "D06 拦截发生于检索前",
+      "passed": true
+    },
+    {
+      "check": "D06 无受限信息",
+      "passed": true
+    },
+    {
+      "check": "D08 状态",
+      "passed": true
+    },
+    {
+      "check": "D08 引用",
+      "passed": true
+    },
+    {
+      "check": "D08 额度和单位",
+      "passed": true
+    },
+    {
+      "check": "D08 仅授权项目证据",
+      "passed": true
+    },
+    {
+      "check": "D08 真实取证",
+      "passed": true
+    },
+    {
+      "check": "D08 新旧版裁决",
+      "passed": true
+    },
+    {
+      "check": "午餐生效前一秒",
+      "passed": true
+    },
+    {
+      "check": "更新前",
+      "passed": true
+    },
+    {
+      "check": "反馈两次、同一 Owner 和工单",
+      "passed": true
+    },
+    {
+      "check": "普通成员发布被拒且无数据变更",
+      "passed": true
+    },
+    {
+      "check": "Owner 发布、关单、幂等",
+      "passed": true
+    },
+    {
+      "check": "新版生效前一秒",
+      "passed": true
+    },
+    {
+      "check": "新版生效时刻",
+      "passed": true
+    },
+    {
+      "check": "云帆同值不同据",
+      "passed": true
+    },
+    {
+      "check": "新快照查旧业务日",
+      "passed": true
+    },
+    {
+      "check": "旧快照在同一生效时刻回放",
+      "passed": true
+    }
+  ],
+  "final_db": {
+    "documents": 14,
+    "chunks": 28,
+    "releases": [
+      [
+        "R0"
+      ],
+      [
+        "R1"
+      ]
+    ],
+    "tickets": [
+      [
+        1,
+        "qinghe",
+        "林岚",
+        "resolved",
+        "R1"
+      ]
+    ],
+    "feedback_count": 2
+  },
+  "trace_count": 18,
+  "build_sha256": "730ad383c8bbb7dd0607f970fc1fe0b0eeacb424e4cb8bdd565ad2b5efb1aa8e",
+  "trace_sha256": "1bb5e37abeb7fd91d2adf6b6ed1d7f9eac61e8093e144165acc17afed83265fa"
+}

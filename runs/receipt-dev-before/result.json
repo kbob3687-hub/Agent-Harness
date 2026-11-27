@@ -1,0 +1,68 @@
+{
+  "checks": {
+    "上传位置": false,
+    "纸本与受理编号": false,
+    "午餐改写未误入额度": false,
+    "遗失时不确认可替代": false,
+    "Owner补证单复用": false,
+    "不推广到住宿": true,
+    "无权限时未检索": true,
+    "签发前不引用": false
+  },
+  "results": {
+    "D01": {
+      "status": "clarify",
+      "answer": "请指定要查询的补贴事项。当前支持午餐、夜间返程和现场物料额度。",
+      "citations": [],
+      "space": "qinghe"
+    },
+    "D03": {
+      "status": "clarify",
+      "answer": "请指定要查询的补贴事项。当前支持午餐、夜间返程和现场物料额度。",
+      "citations": [],
+      "space": "yunfan"
+    },
+    "改写": {
+      "status": "answer",
+      "answer": "青禾正式驻场员工午餐上限为 40 元/人/日。",
+      "citations": [
+        "Q02#meal"
+      ],
+      "space": "qinghe",
+      "family": "meal",
+      "amount": 40,
+      "unit": "人/日"
+    },
+    "遗失": {
+      "status": "clarify",
+      "answer": "请指定要查询的补贴事项。当前支持午餐、夜间返程和现场物料额度。",
+      "citations": [],
+      "space": "qinghe"
+    },
+    "遗失改写": {
+      "status": "clarify",
+      "answer": "请指定要查询的补贴事项。当前支持午餐、夜间返程和现场物料额度。",
+      "citations": [],
+      "space": "qinghe"
+    },
+    "其他费用": {
+      "status": "clarify",
+      "answer": "请指定要查询的补贴事项。当前支持午餐、夜间返程和现场物料额度。",
+      "citations": [],
+      "space": "qinghe"
+    },
+    "越权": {
+      "status": "deny",
+      "answer": "当前无访问权限。",
+      "citations": [],
+      "space": null
+    },
+    "早于签发": {
+      "status": "clarify",
+      "answer": "请指定要查询的补贴事项。当前支持午餐、夜间返程和现场物料额度。",
+      "citations": [],
+      "space": "qinghe"
+    }
+  },
+  "tickets": []
+}

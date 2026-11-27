@@ -6,7 +6,10 @@ from pathlib import Path
 import sqlite3
 
 from .harness import ROOT, Harness, encode, execute
+from .embeddings import BgeEmbedder
+from .grounded_model import GroundedChatModel
 from .model_client import ChatModel
+from .tool_agent import ToolCallingChatModel
 
 
 def main():
@@ -21,7 +24,8 @@ def main():
     ask.add_argument("--release", help="默认最新已发布快照")
     ask.add_argument("--continue-from", help="上一轮同用户问答的运行编号")
     ask.add_argument(
-        "--mode", choices=("template", "bare", "rag", "harness"), default="template"
+        "--mode", choices=("template", "bare", "rag", "harness", "hybrid", "scoped_bm25", "tool_agent"), default="template",
+        help="harness / hybrid 使用限域混合检索；template 为本地演示",
     )
     ask.add_argument("question")
     feed = sub.add_parser("feedback")
@@ -50,8 +54,18 @@ def main():
                 print(row["data"])
             return
         if command == "ask" and args["mode"] != "template":
-            with closing(ChatModel.connect()) as model:
+            hybrid_mode = args["mode"] in ("harness", "hybrid")
+            if args["mode"] == "tool_agent":
+                adapter = ToolCallingChatModel
+            elif hybrid_mode or args["mode"] == "scoped_bm25":
+                adapter = GroundedChatModel
+            else:
+                adapter = ChatModel
+            with closing(adapter.connect()) as model:
                 h.model = model
+                if hybrid_mode:
+                    args["mode"] = "hybrid"
+                    h.embedder = BgeEmbedder()
                 trace = execute(db, h, command, **args)
         else:
             trace = execute(db, h, command, **args)
