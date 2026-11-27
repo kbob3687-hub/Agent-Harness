@@ -1,7 +1,5 @@
 """Reimbursement QA with a local template and model-backed comparison modes."""
 
-import argparse
-from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 import hashlib
@@ -9,32 +7,37 @@ import json
 from pathlib import Path
 import re
 import sqlite3
-import sys
 from time import perf_counter
 from uuid import uuid4
 
-from model_client import ChatModel
+from .followup import recognize
 
-ROOT = Path(__file__).resolve().parent
+PACKAGE = Path(__file__).resolve().parent
+ROOT = PACKAGE.parent
 PACK = ROOT / "补贴审批仿真包"
+SCHEMA = PACKAGE / "schema.sql"
 TZ = timezone(timedelta(hours=8))
 ENGINE = "extractive-v1"
 TOPICS = {
     "meal": ("午餐", "午饭"),
     "ride": ("夜间返程", "打车", "打一辆车", "出租车", "拼车", "网约车"),
     "kit": ("现场物料", "物料", "采购上限"),
+    "print": ("印刷", "取件"),
 }
 LABELS = {
     "meal": "正式驻场员工午餐",
     "ride": "收场后夜间返程",
     "kit": "普通场次现场物料",
+    "print": "城区自提的普通印刷订单加急取件费",
 }
-UNITS = {"meal": "人/日", "ride": "车", "kit": "场"}
+UNITS = {"meal": "人/日", "ride": "车", "kit": "场", "print": "单"}
 SPECIAL_SCOPES = {
     "meal": ("志愿者", "志愿者 临时协助 志工 午餐"),
     "kit": ("加急", "加急 特批 临时采购 现场物料"),
 }
 AMOUNT = re.compile(r"(?:最高|上限(?:改为)?|改为)\s*(\d+)\s*元")
+MENTIONED_AMOUNT = re.compile(r"(?<![\d.])(\d+)\s*元")
+PROPOSAL_LANGUAGE = re.compile(r"建议|提议|待议|拟议|讨论|听说|未签发|未获批准")
 START = re.compile(r"(?:自\s*)?(\d+)\s*月\s*(\d+)\s*日\s*(\d{1,2}):(\d{2})\s*起")
 REPLACES = re.compile(r"替代\s*([A-Z]\d+#[a-z]+)")
 
@@ -51,8 +54,14 @@ def sha(data):
 def build_hash():
     return sha(
         b"".join(
-            (ROOT / name).read_bytes()
-            for name in ("harness.py", "schema.sql", "model_client.py")
+            (PACKAGE / name).read_bytes()
+            for name in (
+                "harness.py",
+                "schema.sql",
+                "model_client.py",
+                "followup.py",
+                "cli.py",
+            )
         )
     )
 
@@ -127,12 +136,13 @@ class Harness:
         self.db, self.pack = db, pack
         self.model = model
         db.row_factory = sqlite3.Row
-        db.executescript((ROOT / "schema.sql").read_text("utf-8"))
+        db.executescript(SCHEMA.read_text("utf-8"))
         self._migrate_tickets()
         raw = (pack / "config/manifest.json").read_bytes()
         self.manifest_hash = sha(raw)
         self.m = json.loads(raw)
         self.docs = {d["id"]: d for d in self.m["documents"]}
+        self._backfill_print_limits()
 
     def _migrate_tickets(self):
         if self.db.execute(
@@ -163,6 +173,53 @@ class Harness:
         if row["manifest_sha"] != self.manifest_hash:
             raise ValueError("接入清单已变化，请在新数据库重建快照")
         return row
+
+    def _signed_amount(self, ref, family, space, recorded_on, body):
+        amounts = AMOUNT.findall(body)
+        if len(amounts) != 1:
+            raise ValueError(f"{ref} 无法唯一提取额度")
+        starts = recorded_on + "T00:00:00+08:00"
+        match = REPLACES.search(body)
+        replaces = match[1] if match else None
+        date = START.search(body)
+        if date:
+            m, day, h, minute = map(int, date.groups())
+            starts = datetime(
+                int(recorded_on[:4]), m, day, h, minute, tzinfo=TZ
+            ).isoformat()
+        elif replaces:
+            raise ValueError(f"{ref} 缺少可解析的生效时刻")
+        if replaces:
+            parent = self.db.execute(
+                "SELECT c.family,d.space FROM chunks c JOIN docs d ON d.id=c.doc WHERE c.ref=?",
+                (replaces,),
+            ).fetchone()
+            if not parent or (parent["family"], parent["space"]) != (family, space):
+                raise ValueError(f"{ref} 替代链无效")
+        return int(amounts[0]), instant(starts), replaces
+
+    def _backfill_print_limits(self):
+        rows = self.db.execute(
+            """SELECT c.ref,c.body,d.space,d.recorded_on
+               FROM chunks c JOIN docs d ON c.doc=d.id JOIN releases r ON r.seq=d.release_seq
+               WHERE c.family='print' AND c.amount IS NULL AND d.source_type='sop'
+               AND r.manifest_sha=? ORDER BY c.id""",
+            (self.manifest_hash,),
+        ).fetchall()
+        if rows:
+            with self.db:
+                for row in rows:
+                    fields = self._signed_amount(
+                        row["ref"],
+                        "print",
+                        row["space"],
+                        row["recorded_on"],
+                        row["body"],
+                    )
+                    self.db.execute(
+                        "UPDATE chunks SET amount=?,starts=?,replaces=? WHERE ref=?",
+                        (*fields, row["ref"]),
+                    )
 
     def _load(self, name, ids, trace):
         self.db.execute(
@@ -209,31 +266,9 @@ class Harness:
                 body = body.strip()
                 amount = starts = replaces = None
                 if family in TOPICS and d["source_type"] == "sop":
-                    amounts = AMOUNT.findall(body)
-                    if len(amounts) != 1:
-                        raise ValueError(f"{ref} 无法唯一提取额度")
-                    amount = int(amounts[0])
-                    starts = d["recorded_on"] + "T00:00:00+08:00"
-                    match = REPLACES.search(body)
-                    if match:
-                        replaces = match[1]
-                        date = START.search(body)
-                        if not date:
-                            raise ValueError(f"{ref} 缺少可解析的生效时刻")
-                        m, day, h, minute = map(int, date.groups())
-                        starts = datetime(
-                            int(d["recorded_on"][:4]), m, day, h, minute, tzinfo=TZ
-                        ).isoformat()
-                        parent = self.db.execute(
-                            "SELECT c.family,d.space FROM chunks c JOIN docs d ON d.id=c.doc WHERE c.ref=?",
-                            (replaces,),
-                        ).fetchone()
-                        if not parent or (parent["family"], parent["space"]) != (
-                            family,
-                            d["space"],
-                        ):
-                            raise ValueError(f"{ref} 替代链无效")
-                    starts = instant(starts)
+                    amount, starts, replaces = self._signed_amount(
+                        ref, family, d["space"], d["recorded_on"], body
+                    )
                 row = self.db.execute(
                     "INSERT INTO chunks(ref,doc,family,body,amount,starts,replaces) VALUES(?,?,?,?,?,?,?)",
                     (ref, doc_id, family, body, amount, starts, replaces),
@@ -265,7 +300,7 @@ class Harness:
         ).fetchone()[0]
         return tr.finish(self.db, status="indexed", release="R0", chunks=count)
 
-    def _scope(self, actor, workspace, question):
+    def _scope(self, actor, workspace, question, prior_project=None):
         member = self.m["actors"].get(actor, {}).get("member", [])
         names = {s: v["name"] for s, v in self.m["spaces"].items() if s != "team"}
         mentions = [s for s, n in names.items() if n in question]
@@ -286,7 +321,9 @@ class Harness:
             return None, "deny"
         if len(mentions) > 1:
             return None, "clarify"
-        project = mentions[0] if mentions else workspace
+        project = mentions[0] if mentions else prior_project or workspace
+        if project and project not in member:
+            return None, "deny"
         if not project:
             projects = [s for s in member if s in names]
             project = projects[0] if len(projects) == 1 else None
@@ -320,6 +357,35 @@ class Harness:
             for key in ("ref", "space", "source_type", "recorded_on", "body")
         }
 
+    def _explain_proposals(self, trace, question, rows, project, family, as_of, value):
+        amounts = {int(item) for item in MENTIONED_AMOUNT.findall(question)} - {value}
+        if not amounts:
+            return []
+        proposals = []
+        for row in rows:
+            if (
+                row["space"] != project
+                or row["source_type"] not in ("chat", "minutes")
+                or row["recorded_on"] > as_of[:10]
+                or not PROPOSAL_LANGUAGE.search(row["body"])
+            ):
+                continue
+            matches = sorted(
+                amounts & {int(item) for item in MENTIONED_AMOUNT.findall(row["body"])}
+            )
+            if matches:
+                proposals.append((row["ref"], matches))
+                trace.log(
+                    "advisory_evidence",
+                    ref=row["ref"],
+                    source_sha256=row["digest"],
+                    quote=row["body"],
+                    amounts=matches,
+                    authority="proposal",
+                    family=family,
+                )
+        return proposals
+
     def _prior_intent(self, actor, run_id, mode):
         row = self.db.execute(
             "SELECT data FROM runs WHERE id=? AND actor=? AND operation='ask'",
@@ -327,8 +393,16 @@ class Harness:
         ).fetchone()
         if row:
             run = json.loads(row["data"])
-            if run["request"].get("mode", "template") == mode:
-                return run.get("continuation")
+            request = run["request"]
+            intent = run.get("continuation")
+            if request.get("mode", "template") == mode and intent:
+                return {
+                    **intent,
+                    "project": run["result"].get("space"),
+                    "workspace": request.get("workspace"),
+                    "asked_as_of": request.get("asked_as_of", request["as_of"]),
+                    "as_of": request["as_of"],
+                }
         return None
 
     def _ticket(self, space, family, kind, proposal):
@@ -422,6 +496,7 @@ class Harness:
     ):
         snap = self._release(release)
         at = instant(as_of)
+        requested_at = at
         tr = Trace(
             actor,
             "ask",
@@ -447,10 +522,37 @@ class Harness:
                 context["history"] = list(history)
             return self._baseline(tr, actor, workspace, snap, context, mode)
 
-        project, scope_status = self._scope(actor, workspace, question)
+        topics = [
+            f for f, aliases in TOPICS.items() if any(a in question for a in aliases)
+        ]
+        resumed = None
+        followup = None
+        if len(topics) <= 1 and continue_from:
+            prior = self._prior_intent(actor, continue_from, mode)
+            if prior and (not topics or topics == [prior["family"]]):
+                followup = recognize(
+                    question,
+                    [
+                        space["name"]
+                        for key, space in self.m["spaces"].items()
+                        if key != "team"
+                    ],
+                    prior["family"],
+                    requested_at,
+                    (*TOPICS[topics[0]], LABELS[topics[0]]) if topics else (),
+                )
+                if followup:
+                    resumed = prior
+                    topics = [prior["family"]]
+        prior_project = None
+        if resumed and (workspace is None or workspace == resumed["workspace"]):
+            prior_project = resumed["project"]
+        project, scope_status = self._scope(actor, workspace, question, prior_project)
         tr.log("scope", decision=scope_status, project=project)
 
         def answer(status, message, refs=(), renderer="local_template", **fields):
+            if resumed and scope_status != "deny":
+                fields.update(as_of=at, release=snap["name"])
             tr.log("render", renderer=renderer, evidence_ids=list(refs))
             return tr.finish(
                 self.db,
@@ -464,33 +566,24 @@ class Harness:
         if scope_status == "deny":
             tr.log("retrieval_skipped", reason="scope_denied")
             return answer("deny", "当前无访问权限。")
-        topics = [
-            f for f, aliases in TOPICS.items() if any(a in question for a in aliases)
-        ]
-        resumed = None
-        if not topics and continue_from and project is not None:
-            name = self.m["spaces"][project]["name"]
-            if re.fullmatch(
-                r"(?:换到|切到)?s*" + re.escape(name) + r"(?:项目)?[呢吧吗。？?!！s]*",
-                question.strip(),
-            ):
-                resumed = self._prior_intent(actor, continue_from, mode)
-                if resumed:
-                    topics = [resumed["family"]]
-                    tr.log(
-                        "resume_intent",
-                        source_run_id=continue_from,
-                        family=topics[0],
-                        project=project,
-                    )
+        if resumed:
+            tr.log(
+                "resume_intent",
+                source_run_id=continue_from,
+                family=topics[0],
+                previous_project=resumed["project"],
+                project=project,
+            )
         tr.log("intent", matched_families=topics)
         special = None
         if len(topics) == 1:
             family = topics[0]
-            if resumed:
-                special = resumed.get("special")
-            elif family in SPECIAL_SCOPES and SPECIAL_SCOPES[family][0] in question:
+            if family in SPECIAL_SCOPES and SPECIAL_SCOPES[family][0] in question:
                 special = SPECIAL_SCOPES[family][0]
+            elif resumed and LABELS[family] not in question:
+                normal_scope = "普通场次" if family == "kit" else "正式驻场员工"
+                if normal_scope not in question:
+                    special = resumed.get("special")
             tr.data["continuation"] = {"family": family, "special": special}
         if scope_status == "clarify":
             return answer("clarify", "请指定本次查询的一个项目。")
@@ -522,6 +615,53 @@ class Harness:
             + " ORDER BY c.ref",
             params,
         ).fetchall()
+        if followup:
+            reason = "caller_as_of"
+            if followup.date_error:
+                reason = "ambiguous_date"
+            elif followup.requested_date:
+                at, reason = followup.requested_date, "explicit_date"
+            elif followup.after_effective:
+                dates = sorted(
+                    {
+                        row["starts"]
+                        for row in rows
+                        if row["space"] == project
+                        and row["amount"] is not None
+                        and row["starts"] > resumed["as_of"]
+                    }
+                )
+                if len(dates) == 1:
+                    at, reason = dates[0], "signed_effective_at"
+                    if requested_at != resumed["asked_as_of"] and requested_at >= at:
+                        at, reason = requested_at, "caller_after_effective_at"
+                else:
+                    reason = (
+                        "ambiguous_effective_at" if dates else "missing_effective_at"
+                    )
+            elif followup.same_time or requested_at == resumed["asked_as_of"]:
+                at, reason = resumed["as_of"], "previous_as_of"
+            tr.data["request"].update(asked_as_of=requested_at, as_of=at)
+            context["as_of"] = at
+            tr.log(
+                "resolve_as_of",
+                reason=reason,
+                previous_as_of=resumed["as_of"],
+                requested_as_of=requested_at,
+                as_of=at,
+                release=snap["name"],
+            )
+            if reason == "ambiguous_date":
+                return answer(
+                    "clarify", "请指定一个有效的查询日期和时刻。", family=family
+                )
+            if reason in ("ambiguous_effective_at", "missing_effective_at"):
+                message = (
+                    "该事项有多个已签发生效时点。请指定要查的日期和时刻。"
+                    if dates
+                    else "当前快照缺少可确认的新规生效时点。请提供具体日期，或在负责人发布后再查。"
+                )
+                return answer("clarify", message, family=family)
         active = [r for r in rows if r["amount"] is not None and r["starts"] <= at]
         replaced = {r["replaces"] for r in active}
         winners = []
@@ -588,19 +728,51 @@ class Harness:
                 ticket=ticket,
                 owner=owner,
             )
-        if len(winners) != 1:
-            refs = [r["ref"] for r in winners]
-            if refs:
-                return answer(
-                    "conflict",
-                    "存在多条有效条款，请项目负责人确认。",
-                    refs,
-                    family=family,
-                )
+        if not winners:
             return answer(
                 "need_evidence", "该时点缺少有效的已签发条款。", family=family
             )
-        r = winners[0]
+        project_rules = [row for row in winners if row["space"] == project]
+        if len({row["amount"] for row in project_rules}) > 1:
+            refs = [row["ref"] for row in project_rules]
+            ticket, owner, decision = self._ticket(
+                project, family, "confirm", "同级条款冲突 " + " / ".join(refs)
+            )
+            self.db.executemany(
+                "INSERT OR IGNORE INTO ticket_evidence(ticket,ref) VALUES(?,?)",
+                [(ticket, ref) for ref in refs],
+            )
+            for row in project_rules:
+                tr.log(
+                    "evidence",
+                    ref=row["ref"],
+                    source_sha256=row["digest"],
+                    quote=row["body"],
+                )
+            tr.log(
+                "conflict_ticket",
+                ticket=ticket,
+                owner=owner,
+                decision=decision,
+                evidence_ids=refs,
+            )
+            alternatives = "；".join(
+                f"{row['ref']} 为 {row['amount']} 元/{UNITS[family]}"
+                for row in project_rules
+            )
+            return answer(
+                "conflict",
+                f"两份或以上同时有效的正式条款给出了不同口径。{alternatives}。已提交给{owner}确认。",
+                refs,
+                family=family,
+                ticket=ticket,
+                owner=owner,
+            )
+        if len({row["amount"] for row in winners}) > 1:
+            return answer(
+                "need_evidence", "项目与通用口径的适用关系需要确认。", family=family
+            )
+        r = (project_rules or winners)[0]
         value = r["amount"]
         unit = UNITS[family]
         scope_name = self.m["spaces"][project]["name"]
@@ -644,8 +816,20 @@ class Harness:
                     break
                 correction = "请只根据已裁决的条款返回金额、规范单位和对应的证据 ID。"
         msg = f"{scope_name}{LABELS[family]}上限为 {value} 元/{unit}。"
+        if resumed:
+            msg = f"按 {at[:19].replace('T', ' ')}（北京时间）的口径，{msg}"
         if family == "ride":
             msg += "同一车次不按人头叠加。"
+        proposals = self._explain_proposals(
+            tr, question, rows, project, family, at, value
+        )
+        if proposals:
+            advisory_refs = [ref for ref, _ in proposals]
+            for ref, amounts in proposals:
+                values = "、".join(f"{amount} 元" for amount in amounts)
+                msg += f"{ref} 中的 {values} 仍是提议或讨论，未作为现行额度。"
+            fields.update(decisive_citations=refs, advisory_citations=advisory_refs)
+            refs = refs + advisory_refs
         return answer(
             "answer",
             msg,
@@ -740,59 +924,3 @@ def execute(db, h, command, **params):
         baseline = command == "ask" and params.get("mode") in ("bare", "rag")
         db.execute("BEGIN" if baseline else "BEGIN IMMEDIATE")
         return getattr(h, command)(**params)
-
-
-def main():
-    cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("--db", type=Path, default=ROOT / "local.sqlite3")
-    sub = cli.add_subparsers(dest="command", required=True)
-    sub.add_parser("ingest")
-    ask = sub.add_parser("ask")
-    ask.add_argument("--actor", required=True)
-    ask.add_argument("--workspace")
-    ask.add_argument("--as-of", required=True, help="带时区的业务时点")
-    ask.add_argument("--release", help="默认最新已发布快照")
-    ask.add_argument("--continue-from", help="上一轮同用户问答的运行编号")
-    ask.add_argument(
-        "--mode", choices=("template", "bare", "rag", "harness"), default="template"
-    )
-    ask.add_argument("question")
-    feed = sub.add_parser("feedback")
-    feed.add_argument("--actor", required=True)
-    feed.add_argument("--run-id", required=True)
-    feed.add_argument("proposal")
-    pub = sub.add_parser("publish")
-    pub.add_argument("--actor", required=True)
-    pub.add_argument("--ticket-id", required=True, type=int)
-    pub.add_argument("--release", required=True)
-    dump = sub.add_parser("trace", help="本机管理员导出审计记录")
-    dump.add_argument("--run-id")
-    args = vars(cli.parse_args())
-    database = args.pop("db")
-    command = args.pop("command")
-    with closing(sqlite3.connect(database, timeout=10)) as db:
-        h = Harness(db)
-        if command == "trace":
-            run_id = args["run_id"]
-            rows = (
-                db.execute("SELECT data FROM runs WHERE id=?", (run_id,))
-                if run_id
-                else db.execute("SELECT data FROM runs ORDER BY rowid")
-            )
-            for row in rows:
-                print(row["data"])
-            return
-        if command == "ask" and args["mode"] != "template":
-            with closing(ChatModel.connect()) as model:
-                h.model = model
-                trace = execute(db, h, command, **args)
-        else:
-            trace = execute(db, h, command, **args)
-        print(encode({"run_id": trace["run_id"], **trace["result"]}))
-
-
-if __name__ == "__main__":
-    try:
-        main()
-    except (ValueError, sqlite3.Error) as error:
-        sys.exit(str(error))

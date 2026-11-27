@@ -1,0 +1,5 @@
+{
+  "version": "v1",
+  "build_sha256": "7ff2de9616a672322eb31a26c813bfb4b390cafa304d6b19f80316f4c64139f8",
+  "dev_trace": "runs\\dev-deepseek-v1-full\\trace.jsonl"
+}

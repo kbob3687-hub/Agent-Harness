@@ -1,54 +1,174 @@
-# 活动补贴问答 CLI
+# Agent Harness 活动补贴问答
 
-在项目根目录用 Python 3.12 运行。标准库 SQLite 需要启用 FTS5。当前可查询正式驻场午餐、夜间返程与普通场次现场物料的额度。业务时间由带时区的 `--as-of` 显式指定，`--release` 可固定知识快照。
+> 面向知识密集、多个项目并行的运营团队的可运行原型。目标不是让模型“记住所有制度”，而是让系统能指出当前项目、当前时点适用的规则，展示证据，并在规则不确定时把确认任务交还给 Owner。
+>
+> 当前数据均为青禾、云帆虚构样例。不要将其视为真实报销政策。项目密钥通过环境变量或终端输入提供，不要提交密钥、真实业务资料或本机数据库。
 
-```powershell
-python harness.py ingest
-python harness.py ask --actor dual --workspace qinghe --as-of 2026-11-22T10:00:00+08:00 "青禾收场后两个人打一辆车，最高报多少？"
-python verify_cli.py
+## 目录结构
+
+```text
+agent-harness/
+├── agent_harness/                 # 产品运行时
+│   ├── __init__.py
+│   ├── __main__.py                # python -m agent_harness 入口
+│   ├── cli.py                     # 接入、问答、反馈、发布、trace 命令
+│   ├── harness.py                 # 授权检索、条款裁决、回答校验、工单
+│   ├── followup.py                # 续答、事项恢复、项目/日期解析
+│   ├── model_client.py            # DeepSeek API 客户端、响应和模型 trace
+│   └── schema.sql                 # SQLite 表结构和 FTS5 索引
+├── evaluation/                    # 对照实验及回归验收入口
+│   ├── compare_d04.py             # D04 单题三路对照
+│   ├── compare_dev.py             # 15 个开发场景批测
+│   ├── compare_holdout.py         # 四组封存集对照及冻结版校验
+│   ├── verify_cli.py              # 接入到更新的闭环回归
+│   ├── verify_conflict.py         # 同级冲突和 Owner 工单验证
+│   └── verify_followup.py         # 多轮续答验证
+├── tests/                          # 单元回归
+│   └── test_badcases.py
+├── 补贴审批仿真包/                 # 虚构材料、清单和测试数据
+│   ├── config/manifest.json
+│   ├── corpus/R0/                  # 初始知识快照
+│   ├── fixtures/R1/Q06.md          # 青禾规则更新材料
+│   ├── eval/dev/                   # 开发集题目与判分数据
+│   ├── eval/holdout/               # 封存集题目与判分数据
+│   └── grading/ledger.jsonl        # 评测程序使用的判分底稿
+├── runs/                           # 保留的运行结果、trace、badcase
+│   └── eval-frozen/{v1,v2}/        # V1/V2 冻结源码和版本校验信息
+├── README.md
+├── 知识问答开发与验收约定.md        # 业务、验收细则和参赛规划
+├── requirements.txt
+├── .gitignore
+└── .gitattributes
 ```
 
-前两行在项目根目录创建并使用 local.sqlite3，第三行从独立空库执行四道开发题及更新回归，结果写入 runs 下的新目录。各命令可通过前置的 `--db 路径` 选择数据库。输入身份是本地演示参数。审计接口供本机操作者读取，含原始问题、授权候选锚点、最终证据及引用原文。
+## 业务问题与原型边界
 
-## 真实模型对照
+演示问题：**“青禾今天执行哪条物料规则？群里说改了，系统凭什么改答案？”** 青禾与云帆都有项目专属规则；普通成员可提出变更，但只有对应 Owner 能确认发布。回答需区分待确认提议、已签发但未生效规则、当前规则及历史规则。
+
+本原型重点处理项目空间、身份读权限、规则时效、版本替代、来源引用、同级冲突、主动澄清、Owner 工单、更新回归和运行审计。知识解析采用面向仿真语料的 Python 规则/词典逻辑；它不是面向任意文件的通用知识管理平台，也没有生产级身份认证或并发部署能力。
+
+## 技术实现
+
+| 层 | 当前实现 | 边界/说明 |
+|---|---|---|
+| 运行与命令 | Python 3.12、`argparse`、显式 Harness 流程 | CLI 是正式验收入口；Streamlit 尚未实现 |
+| 存储 | SQLite、事务、FTS5、JSON/JSONL 测评记录 | 单机原型，不含服务端并发和备份运维 |
+| 检索 | 项目/身份范围先过滤，再做 FTS5 BM25 检索和按事项补证 | 尚未接入向量检索；混合检索是否值得增加需用漏召回题验证 |
+| 规则治理 | 文档/条款原文锚点、项目、权限、签批、生效时点、替代关系、Owner 与发布快照 | 条款抽取适配当前合成资料，任意新格式需人工补解析和回归题 |
+| 模型 | 可选 DeepSeek Chat Completions；用模型生成结构化输出，Python 核验条款、数值、单位和引用 | 本地模板可作为回退；API 依赖网络、凭据、模型可用性和调用费用 |
+| 可观测性 | 以 `run_id` 关联步骤、实际候选/证据、模型输入输出、耗时、token、工单和发布 | trace 可能含问题和业务原文；仅用于本地/参赛虚构数据，勿上传真实敏感内容 |
+| 测评 | CLI 闭环、冲突、续答回归；开发集与四组封存集对照 | 小样本结果只对当前样例和模型配置成立，不能外推生产效果 |
+
+## 安装与运行
+
+要求 Python 3.12，SQLite FTS5 可用。所有命令从仓库根目录运行。
 
 ```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
-python compare_d04.py --prompt-key
-python compare_dev.py --prompt-key
+python -m agent_harness ingest
+python -m agent_harness ask --actor dual --workspace qinghe --as-of 2026-11-22T10:00:00+08:00 "青禾收场后两个人打一辆车，最高报多少？"
 ```
 
-脚本用同一模型跑 D04 的裸模型、普通 RAG 和 Harness，从空库接入 R0，在 `runs/d04-*` 写入 `result.json` 和 `trace.jsonl`。凭据由终端提示或环境变量 `DEEPSEEK_API_KEY` 提供。默认请求 DeepSeek 的 `deepseek-flash`。可通过 `DEEPSEEK_MODEL` 指定模型。
+`ingest` 和日常问答默认使用根目录 `local.sqlite3`。可在子命令前加 `--db <路径>` 使用指定数据库。`--actor`、`--workspace` 是本地仿真身份，不构成生产认证。`--as-of` 必须显式指定带时区的业务时间；可用 `--release` 固定知识快照。接入清单和仿真材料位于 `补贴审批仿真包/`。
 
-`compare_dev.py` 对 15 个开发场景运行相同的三组。每组的每个场景从同一份 R0 和空工单表开始。报告包含逐轮自动检查和调用汇总，`turns.jsonl` 保存实际回答、预期判据与工单状态，`trace.jsonl` 保存真实请求与响应。`badcases.jsonl` 保存自动检查失败或模型调用、校验异常的记录，可按 `run_id` 回查原始 trace。金额字段、引用覆盖、实际送模范围等可自动核对。适用对象、提议措辞及引用在文中的用途按原文检查。用 `--case D12 --case D14` 可复跑指定场景，复跑使用新目录。
-
-配置环境变量后，在日常 CLI 的 `ask` 命令加上 `--mode bare`、`--mode rag` 或 `--mode harness`，即可复用对应路径。Harness 会核对模型返回的金额、单位和引用，校验失败最多重生成一次，最终可使用本地模板。查看 `model_status` 区分模型校验通过与回退。轨迹中的 `model_input` 保存实际请求内容，`model_output` 保存响应、耗时和 token 用量。
-
-## 续答和补证
+### 调用模型
 
 ```powershell
-$first = python harness.py ask --actor dual --as-of 2026-11-22T10:00:00+08:00 "正式驻场员工午餐每天报多少？" | ConvertFrom-Json
-python harness.py ask --actor dual --as-of 2026-11-22T10:00:00+08:00 --continue-from $first.run_id "云帆。"
-python harness.py ask --actor q_reader --workspace qinghe --as-of 2026-11-22T10:00:00+08:00 "我是青禾志愿者，午餐怎么报？"
-python -m unittest -v test_badcases
+$env:DEEPSEEK_API_KEY = "你的个人 API Key"
+$env:DEEPSEEK_MODEL = "deepseek-flash"
+python -m evaluation.compare_d04 --prompt-key
 ```
 
-在模板和 Harness 模式中，`--continue-from` 根据同一用户、同一模式的上一轮运行恢复事项，然后按新项目和业务时点重新取证。志愿者午餐及加急物料问题会补检一次，说明已知条款的适用范围，并为需要专项核实的事项创建 Owner 补证单。SQLite 去重同一项目的同类待办。裸模型和普通 RAG 的输出无法解析时会重试一次，轨迹保留每次响应。
+也可不设置密钥环境变量，让脚本在终端安全提示输入。不要把密钥写进代码、Markdown、trace 或提交记录。`compare_d04` 执行裸模型、普通 RAG 和 Harness 的同题对照；每次实验写入新的 `runs/` 子目录。
 
-## 反馈与发布
+### 常用命令
 
 ```powershell
-$q = python harness.py ask --actor dual --workspace qinghe --as-of 2026-11-22T10:00:00+08:00 "普通场次现场物料上限？" | ConvertFrom-Json
-$ticket = python harness.py feedback --actor dual --run-id $q.run_id "请核实普通场次物料上调至500元的提议" | ConvertFrom-Json
-python harness.py publish --actor q_owner --ticket-id $ticket.ticket --release R1
-python harness.py ask --actor dual --workspace qinghe --as-of 2026-11-25T00:00:00+08:00 "普通场次现场物料上限？"
-python harness.py trace --run-id $q.run_id
+# 空库闭环回归，生成新运行目录
+python -m evaluation.verify_cli
+
+# 冲突工单和证据关联回归
+python -m evaluation.verify_conflict --output runs/conflict-replay
+
+# 续答、日期、切项目回归
+python -m evaluation.verify_followup --output runs/followup-replay
+
+# 开发集三组对照；每次运行保留新记录
+python -m evaluation.compare_dev --prompt-key
+
+# 冻结版四组封存集对照
+python -m evaluation.compare_holdout --prompt-key --output runs/holdout-replay
+
+# 单元回归
+python -m unittest discover -s tests -v
 ```
 
-R0 接入清单列出的 13 份模拟材料。问答在项目和文档权限范围内运行 FTS5，按事项补齐条款，检查签发、生效时点和替代链，最后从有效条款抽取额度并按业务单位渲染。运行时数据来自 corpus、config 和 Owner 发布的 fixture。判分文件仅供验证程序使用。当前实现使用本地词典识别事项和项目、日期及金额模式解析签发条款；扩展到新的业务条件需补充解析与验收用例。
+评测脚本运行结果以本次生成的目录和摘要为准；不要覆盖旧目录。`runs/` 中已纳入版本管理的历史运行作为证据归档。API 凭据和数据库文件由 `.gitignore` 排除。
 
-## 如何读 trace
+## 已完成的最小闭环
 
-在运行摘要中找到对应题的 run_id，用它关联 trace.jsonl 中同名记录。每条记录含实际执行时间、业务时间（问答操作）、引擎版本、代码哈希与各步累计耗时。retrieve 给出实际 BM25 候选；rule_check 给出每条候选规则的处置原因；evidence 给出选中原文与文档 SHA-256；render 给出传给本地模板的证据。权限拒绝会记录 retrieval_skipped。反馈、拒绝发布、成功发布及重复操作各有独立轨迹。数据库内的反馈关联来源问答和工单，发布轨迹包含同一工单号。
+| 环节 | 当前行为 | 可检查证据 |
+|---|---|---|
+| 接入 | 从清单将 R0 文档及条款锚点写入 SQLite；重复接入回归检查幂等性 | `evaluation/verify_cli.py`、`runs/cli-conflict-regression/` |
+| 问答 | 先按身份和项目限域检索，再按事项检查条款、版本和业务时间；答案关联原文证据 | 每轮 `trace.jsonl` 和 `result.json` |
+| 反馈 | 根据问答运行创建补证/确认工单，并关联来源运行和争议证据；重复问题复用待处理工单 | `evaluation/verify_conflict.py`、`runs/conflict-dev-v1/` |
+| 更新 | Owner 确认后发布新快照；生效前后按业务时间选规则，可回放旧快照 | `evaluation/verify_cli.py`、`runs/cli-02/` |
+| 回归 | 更新前后运行断言，保留回答、证据、trace、badcase 和 SQLite 终态 | `runs/` 中各次回归与测评目录 |
 
-复验目录的运行摘要、result.json、trace.jsonl 与 snapshot.sqlite3 分别用于阅读、核对逐项断言、检查轨迹与查询数据库终态。20 条封存题留待正式对照实验。
+同项目同事项的同级有效规则金额冲突、没有替代关系时，当前实现并列证据、暂停给出确定金额并建立 Owner 确认工单。续答可恢复上一轮事项，在切换项目或业务日期后重新授权检索与取证；“生效之后”查找可用的签发/生效信息，无法唯一确定时转为澄清。
+
+## 已有测评记录（不是未来承诺）
+
+以下均是已保存的历史运行，不是对未来运行结果的保证：
+
+- 本地闭环回归：34/34 项断言通过；独立冲突场景回归：9/9 项检查通过。
+- 15 个开发场景：V1 全量逐轮自动通过 11/18；V2 只针对 D10 增加“提议金额作为次级证据”的机制后为 12/18。
+- 冻结后的 20 个封存场景四组实验：裸模型、普通 RAG、Harness V1、Harness V2 的整题自动通过数经复核分别为 1/20、9/20、3/20、3/20。V2 相较 V1 未新增通过，也未出现新的退化场景。该结果说明当前 Harness 在该封存集上没有超过普通 RAG；不能用开发集提升替代这一结论。
+- V3 续答新用例：本地模板运行记录 14/14，真实模型记录 15/15；旧 T20 的 mock 回归记录 10/10 步。
+
+报告和逐题轨迹：[`runs/dev-deepseek-v1-full/`](runs/dev-deepseek-v1-full/) · [`runs/dev-deepseek-v2-full/`](runs/dev-deepseek-v2-full/) · [`runs/holdout-deepseek-01/`](runs/holdout-deepseek-01/) · [`runs/v3-followup-deepseek/`](runs/v3-followup-deepseek/) · [`runs/v3-t20-regression/`](runs/v3-t20-regression/)。判分与统计限于这些运行时保存的规则和自动检查；语义判断须阅读题目、回答及引用原文。
+
+## 评测设计与复验原则
+
+| 组别 | 实验路径 | 主要对照问题 |
+|---|---|---|
+| 裸模型 | 同模型直接回答，不提供内部知识材料 | 是否猜测内部规则、能否承认信息缺口 |
+| 普通 RAG | 在该身份可读材料中全局检索，给模型原文 | 是否混淆项目、时效版本和来源权威度 |
+| Harness V1 | 空间/权限过滤、规则裁决、证据约束与异常处置 | 治理机制对正确性、越权、追问和成本的影响 |
+| Harness V2 | 固定 V1，只加入由开发集失败支持的一项变化 | 同题修复是否有效，是否引入回归 |
+
+四组应固定模型及参数、题目、业务时间和评分规则；每题使用可比较的知识快照。报告整题成功数/分母、项目/权限泄露、时效与引用正确性、澄清/补证/冲突动作、错误引用、时延、token、调用次数和人工确认数。任务需要引用但组别不提供引用时，相关指标记 `N/A`。逐题保留实际输入、回答、证据、trace 和坏例，不因失败而删除。
+
+35 个场景按常规问答、跨项目与权限、版本时效、权威冲突与例外、多轮澄清、补证与更新分布于开发集和封存集；题面及判分细则见 [`补贴审批仿真包/README.md`](补贴审批仿真包/README.md)。封存集只用于冻结版本后的比较，不据其调参；如重新优化，应新建版本并重新生成或另行封存验证集。
+
+## 待办与排期
+
+下表是接下来要完成的事项。完成状态以代码、运行记录和交付件为证；未完成项不会被描述成已实现。日期是原型冲刺的建议执行窗口，可按实际开发进度调整。
+
+| 优先级/窗口 | 待办 | 验收产物/完成标准 | 当前状态 |
+|---|---|---|---|
+| P0 · 11/28–11/29 | 补齐常规业务覆盖：优先加入票据缺失/补证（D01、D03）或明确选择的同类高频流程 | 新增合成材料与独立用例；可回答题引用正确，证据缺失题不编造并生成恰当待办；旧冲突、权限、时效、续答回归不退化 | 未开始；下一项建议 |
+| P0 · 11/30–12/01 | 跑新增用例并定位失败，完善自动判分与 badcase 根因记录 | 新的开发集报告、逐轮 trace、保留所有失败记录；明确指出失败来自检索、规则裁决、生成或工单 | 待办 |
+| P1 · 12/02–12/03 | 从真实开发失败中选一个问题做单项改进 | 先同题复现，再只改一个机制；提交改动前后对照和旧用例回归，不触碰封存题调优 | 待办 |
+| P1 · 12/04 | 冻结候选版本并做新一轮可复验评测 | 固定源码、模型配置与知识快照哈希；保留评测命令、逐题结果、trace、badcase 和运行摘要 | 待办；现有旧版封存集结果已完成且未获提升 |
+| P1 · 12/05 | 从干净数据库重放接入—问答—反馈—Owner 发布—时点切换—回归 | 新运行目录可从命令复现；检查旧快照、重复反馈/发布、权限隔离和工单终态 | 待办；已有闭环证据，需交付前再重放 |
+| P1 · 12/05–12/06 | 整理参赛交付文档 | 一份 Markdown 收录业务方案、架构、关键 Prompt/配置、仿真材料说明、运行记录、测评结果、限制、排期及 AI/本人贡献；于 12/06 23:59 前提交 | 待办 |
+| P2 · 有余量再做 | Streamlit 演示界面 | 复用当前 Python 服务展示项目选择、引用、trace 摘要和 Owner 待办；CLI 验收不依赖 UI | 未开始；不能阻塞 P0/P1 |
+| P2 · 评测显示需要时 | 向量召回 / FTS5 + 向量 RRF | 只有开发集证据表明关键条款因词面差异漏召回，且固定题集上 Recall@K 增益值得成本时才纳入 | 未开始；先做召回诊断，不为“混合”而加组件 |
+| P3 · 原型后 | 生产化身份认证、审计访问控制、并发与备份、真实文档接入治理 | 独立上线设计、威胁分析、权限审计和运维计划 | 本次 10 天原型不实现 |
+
+### 执行约束
+
+1. 每次能力修改先加独立失败用例，运行后记录新目录；禁止覆盖历史 runs 或删 badcase。
+2. 优化只根据开发集选择；封存集冻结后仅用于报告，不作为反复调参集。
+3. 每次正式测评记录模型 ID/参数、源码版本、知识快照、判分口径及是否有重试；模型服务差异需显式标注。
+4. 出现效果回退时保留失败现场，先定位根因再决定回滚；不要通过放宽判分掩盖问题。
+5. 参赛演示优先保证一条可现场复验的业务闭环和真实对照数据，界面只在关键验收稳定后投入。
+
+## 文档导航
+
+- [`知识问答开发与验收约定.md`](知识问答开发与验收约定.md)：完整业务需求、五步流程图、验收标准、现场操作和测评细则。
+- [`补贴审批仿真包/README.md`](补贴审批仿真包/README.md)：虚构语料、35 道场景和判分说明。
+- [`runs/`](runs/)：保留的执行记录、原始 trace、badcase、冻结版本和历史报告。

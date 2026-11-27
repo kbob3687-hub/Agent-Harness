@@ -1,0 +1,899 @@
+"""Reimbursement QA with a local template and model-backed comparison modes."""
+
+import argparse
+from contextlib import closing
+from datetime import datetime, timedelta, timezone
+from functools import lru_cache
+import hashlib
+import json
+from pathlib import Path
+import re
+import sqlite3
+import sys
+from time import perf_counter
+from uuid import uuid4
+
+from model_client import ChatModel
+
+ROOT = Path(__file__).resolve().parent
+PACK = ROOT / "补贴审批仿真包"
+TZ = timezone(timedelta(hours=8))
+ENGINE = "extractive-v1"
+TOPICS = {
+    "meal": ("午餐", "午饭"),
+    "ride": ("夜间返程", "打车", "打一辆车", "出租车", "拼车", "网约车"),
+    "kit": ("现场物料", "物料", "采购上限"),
+    "print": ("印刷", "取件"),
+}
+LABELS = {
+    "meal": "正式驻场员工午餐",
+    "ride": "收场后夜间返程",
+    "kit": "普通场次现场物料",
+    "print": "城区自提的普通印刷订单加急取件费",
+}
+UNITS = {"meal": "人/日", "ride": "车", "kit": "场", "print": "单"}
+SPECIAL_SCOPES = {
+    "meal": ("志愿者", "志愿者 临时协助 志工 午餐"),
+    "kit": ("加急", "加急 特批 临时采购 现场物料"),
+}
+AMOUNT = re.compile(r"(?:最高|上限(?:改为)?|改为)\s*(\d+)\s*元")
+MENTIONED_AMOUNT = re.compile(r"(?<![\d.])(\d+)\s*元")
+PROPOSAL_LANGUAGE = re.compile(r"建议|提议|待议|拟议|讨论|听说|未签发|未获批准")
+START = re.compile(r"(?:自\s*)?(\d+)\s*月\s*(\d+)\s*日\s*(\d{1,2}):(\d{2})\s*起")
+REPLACES = re.compile(r"替代\s*([A-Z]\d+#[a-z]+)")
+
+
+def encode(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+@lru_cache
+def build_hash():
+    return sha(
+        b"".join(
+            (ROOT / name).read_bytes()
+            for name in ("harness.py", "schema.sql", "model_client.py")
+        )
+    )
+
+
+def timestamp():
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+def tokens(text):
+    words = re.findall(r"[\u3400-\u9fff]+|[a-z0-9]+", text.lower())
+    return sorted(
+        {
+            term
+            for word in words
+            for term in (
+                [word]
+                if word.isascii() or len(word) == 1
+                else [word[i : i + 2] for i in range(len(word) - 1)]
+            )
+        }
+    )
+
+
+def instant(text):
+    moment = datetime.fromisoformat(text)
+    if moment.tzinfo is None:
+        raise ValueError("业务时点必须带时区，例如 2026-11-19T00:00:00+08:00")
+    return moment.astimezone(TZ).isoformat(timespec="microseconds")
+
+
+class Trace:
+    def __init__(self, actor, operation, request):
+        self.start = perf_counter()
+        self.data = dict(
+            run_id=uuid4().hex,
+            started_at=timestamp(),
+            actor=actor,
+            operation=operation,
+            request=request,
+            engine=ENGINE,
+            build_sha256=build_hash(),
+            model_calls=0,
+            events=[],
+        )
+
+    def log(self, step, **values):
+        self.data["events"].append(
+            dict(
+                step=step,
+                elapsed_ms=round((perf_counter() - self.start) * 1000, 3),
+                **values,
+            )
+        )
+
+    def finish(self, db, **result):
+        self.log("finish", status=result["status"])
+        self.data["result"] = result
+        db.execute(
+            "INSERT INTO runs VALUES(?,?,?,?)",
+            (
+                self.data["run_id"],
+                self.data["actor"],
+                self.data["operation"],
+                encode(self.data),
+            ),
+        )
+        return self.data
+
+
+class Harness:
+    def __init__(self, db, pack=PACK, model=None):
+        self.db, self.pack = db, pack
+        self.model = model
+        db.row_factory = sqlite3.Row
+        db.executescript((ROOT / "schema.sql").read_text("utf-8"))
+        self._migrate_tickets()
+        raw = (pack / "config/manifest.json").read_bytes()
+        self.manifest_hash = sha(raw)
+        self.m = json.loads(raw)
+        self.docs = {d["id"]: d for d in self.m["documents"]}
+        self._backfill_print_limits()
+
+    def _migrate_tickets(self):
+        if self.db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='index' AND name='open_ticket_by_kind'"
+        ).fetchone():
+            return
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if not any(
+                row["name"] == "kind"
+                for row in self.db.execute("PRAGMA table_info(tickets)")
+            ):
+                self.db.execute(
+                    "ALTER TABLE tickets ADD COLUMN kind TEXT NOT NULL DEFAULT 'change_request'"
+                )
+            self.db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS open_ticket_by_kind
+                ON tickets(space,family,kind,proposal) WHERE status='open'""")
+            self.db.execute("DROP INDEX IF EXISTS open_proposal")
+
+    def _release(self, name=None):
+        row = (
+            self.db.execute("SELECT * FROM releases WHERE name=?", (name,))
+            if name
+            else self.db.execute("SELECT * FROM releases ORDER BY seq DESC LIMIT 1")
+        ).fetchone()
+        if not row:
+            raise ValueError("快照尚未接入，请检查 release 或先运行 ingest")
+        if row["manifest_sha"] != self.manifest_hash:
+            raise ValueError("接入清单已变化，请在新数据库重建快照")
+        return row
+
+    def _signed_amount(self, ref, family, space, recorded_on, body):
+        amounts = AMOUNT.findall(body)
+        if len(amounts) != 1:
+            raise ValueError(f"{ref} 无法唯一提取额度")
+        starts = recorded_on + "T00:00:00+08:00"
+        match = REPLACES.search(body)
+        replaces = match[1] if match else None
+        date = START.search(body)
+        if date:
+            m, day, h, minute = map(int, date.groups())
+            starts = datetime(
+                int(recorded_on[:4]), m, day, h, minute, tzinfo=TZ
+            ).isoformat()
+        elif replaces:
+            raise ValueError(f"{ref} 缺少可解析的生效时刻")
+        if replaces:
+            parent = self.db.execute(
+                "SELECT c.family,d.space FROM chunks c JOIN docs d ON d.id=c.doc WHERE c.ref=?",
+                (replaces,),
+            ).fetchone()
+            if not parent or (parent["family"], parent["space"]) != (family, space):
+                raise ValueError(f"{ref} 替代链无效")
+        return int(amounts[0]), instant(starts), replaces
+
+    def _backfill_print_limits(self):
+        rows = self.db.execute(
+            """SELECT c.ref,c.body,d.space,d.recorded_on
+               FROM chunks c JOIN docs d ON c.doc=d.id JOIN releases r ON r.seq=d.release_seq
+               WHERE c.family='print' AND c.amount IS NULL AND d.source_type='sop'
+               AND r.manifest_sha=? ORDER BY c.id""",
+            (self.manifest_hash,),
+        ).fetchall()
+        if rows:
+            with self.db:
+                for row in rows:
+                    fields = self._signed_amount(
+                        row["ref"],
+                        "print",
+                        row["space"],
+                        row["recorded_on"],
+                        row["body"],
+                    )
+                    self.db.execute(
+                        "UPDATE chunks SET amount=?,starts=?,replaces=? WHERE ref=?",
+                        (*fields, row["ref"]),
+                    )
+
+    def _load(self, name, ids, trace):
+        self.db.execute(
+            "INSERT INTO releases(name,manifest_sha) VALUES(?,?)",
+            (name, self.manifest_hash),
+        )
+        seq = self._release(name)["seq"]
+        for doc_id in ids:
+            d = self.docs[doc_id]
+            if d["release"] != name:
+                raise ValueError("文件与快照不一致")
+            raw = (self.pack / d["path"]).read_bytes()
+            digest = sha(raw)
+            self.db.execute(
+                "INSERT INTO docs VALUES(?,?,?,?,?,?,?)",
+                (
+                    doc_id,
+                    seq,
+                    d["space"],
+                    d["source_type"],
+                    d["visibility"],
+                    d["recorded_on"],
+                    digest,
+                ),
+            )
+            self.db.executemany(
+                "INSERT INTO readers VALUES(?,?)",
+                [(doc_id, a) for a in d.get("allowed_users", [])],
+            )
+            pieces = re.split(
+                r"^## ([A-Z]\d+#[a-z]+) ([^\n]+)\n",
+                raw.decode("utf-8-sig").replace("\r\n", "\n"),
+                flags=re.M,
+            )
+            if len(pieces) == 1:
+                raise ValueError(f"{doc_id} 缺少证据锚点")
+            refs = []
+            for ref, title, body in zip(
+                pieces[1::3], pieces[2::3], pieces[3::3], strict=True
+            ):
+                prefix, family = ref.split("#")
+                if prefix != doc_id:
+                    raise ValueError(f"{ref} 归属错误")
+                body = body.strip()
+                amount = starts = replaces = None
+                if family in TOPICS and d["source_type"] == "sop":
+                    amount, starts, replaces = self._signed_amount(
+                        ref, family, d["space"], d["recorded_on"], body
+                    )
+                row = self.db.execute(
+                    "INSERT INTO chunks(ref,doc,family,body,amount,starts,replaces) VALUES(?,?,?,?,?,?,?)",
+                    (ref, doc_id, family, body, amount, starts, replaces),
+                )
+                self.db.execute(
+                    "INSERT INTO search(rowid,tokens) VALUES(?,?)",
+                    (row.lastrowid, " ".join(tokens(title + body))),
+                )
+                refs.append(ref)
+            trace.log("index_document", doc=doc_id, sha256=digest, anchors=refs)
+
+    def ingest(self):
+        tr = Trace("local_admin", "ingest", {"release": "R0"})
+        if self.db.execute("SELECT 1 FROM releases WHERE name='R0'").fetchone():
+            self._release("R0")
+            for row in self.db.execute(
+                "SELECT id,digest FROM docs WHERE release_seq=(SELECT seq FROM releases WHERE name='R0')"
+            ):
+                if (
+                    sha((self.pack / self.docs[row["id"]]["path"]).read_bytes())
+                    != row["digest"]
+                ):
+                    raise ValueError("快照文件发生变化，请使用新版本")
+            tr.log("already_indexed", release="R0")
+        else:
+            self._load("R0", self.m["releases"]["R0"]["documents"], tr)
+        count = self.db.execute(
+            "SELECT COUNT(*) FROM chunks JOIN docs ON doc=docs.id WHERE release_seq=(SELECT seq FROM releases WHERE name='R0')"
+        ).fetchone()[0]
+        return tr.finish(self.db, status="indexed", release="R0", chunks=count)
+
+    def _scope(self, actor, workspace, question):
+        member = self.m["actors"].get(actor, {}).get("member", [])
+        names = {s: v["name"] for s, v in self.m["spaces"].items() if s != "team"}
+        mentions = [s for s, n in names.items() if n in question]
+        focus = [
+            s
+            for s in mentions
+            if re.search(
+                r"(?:只问|只看|仅问|换到|切到)\s*" + re.escape(names[s]), question
+            )
+        ]
+        if len(focus) == 1:
+            mentions = focus
+        if (
+            any(s not in member for s in mentions)
+            or (workspace and workspace not in member)
+            or not member
+        ):
+            return None, "deny"
+        if len(mentions) > 1:
+            return None, "clarify"
+        project = mentions[0] if mentions else workspace
+        if not project:
+            projects = [s for s in member if s in names]
+            project = projects[0] if len(projects) == 1 else None
+        return (project, "ok") if project in names else (None, "clarify")
+
+    def _readable(self, actor, release_seq, project=None):
+        spaces = self.m["actors"].get(actor, {}).get("member", [])
+        if project is not None:
+            spaces = [space for space in spaces if space in (project, "team")]
+        placeholders = ",".join("?" for _ in spaces) or "NULL"
+        clause = f""" WHERE d.release_seq<=? AND d.space IN ({placeholders})
+                   AND (d.visibility='space_member' OR EXISTS
+                     (SELECT 1 FROM readers r WHERE r.doc=d.id AND r.actor=?)) """
+        return clause, (release_seq, *spaces, actor)
+
+    def _rank(self, query, clause, params):
+        expression = " OR ".join('"' + term + '"' for term in tokens(query))
+        if not expression:
+            return []
+        return self.db.execute(
+            """SELECT c.ref,c.body,d.space,d.source_type,d.recorded_on,bm25(search) AS score
+               FROM search JOIN chunks c ON c.id=search.rowid JOIN docs d ON c.doc=d.id"""
+            + clause
+            + " AND search MATCH ? ORDER BY score,c.ref LIMIT 10",
+            (*params, expression),
+        ).fetchall()
+
+    def _evidence(self, row):
+        return {
+            key: row[key]
+            for key in ("ref", "space", "source_type", "recorded_on", "body")
+        }
+
+    def _explain_proposals(self, trace, question, rows, project, family, as_of, value):
+        amounts = {int(item) for item in MENTIONED_AMOUNT.findall(question)} - {value}
+        if not amounts:
+            return []
+        proposals = []
+        for row in rows:
+            if (
+                row["space"] != project
+                or row["source_type"] not in ("chat", "minutes")
+                or row["recorded_on"] > as_of[:10]
+                or not PROPOSAL_LANGUAGE.search(row["body"])
+            ):
+                continue
+            matches = sorted(
+                amounts & {int(item) for item in MENTIONED_AMOUNT.findall(row["body"])}
+            )
+            if matches:
+                proposals.append((row["ref"], matches))
+                trace.log(
+                    "advisory_evidence",
+                    ref=row["ref"],
+                    source_sha256=row["digest"],
+                    quote=row["body"],
+                    amounts=matches,
+                    authority="proposal",
+                    family=family,
+                )
+        return proposals
+
+    def _prior_intent(self, actor, run_id, mode):
+        row = self.db.execute(
+            "SELECT data FROM runs WHERE id=? AND actor=? AND operation='ask'",
+            (run_id, actor),
+        ).fetchone()
+        if row:
+            run = json.loads(row["data"])
+            if run["request"].get("mode", "template") == mode:
+                return run.get("continuation")
+        return None
+
+    def _ticket(self, space, family, kind, proposal):
+        owner = self.m["spaces"][space]["owner"]
+        args = (space, family, kind, proposal)
+        inserted = self.db.execute(
+            """INSERT INTO tickets(space,family,kind,proposal,owner) VALUES(?,?,?,?,?)
+               ON CONFLICT(space,family,kind,proposal) WHERE status='open' DO NOTHING
+               RETURNING id,owner""",
+            (*args, owner),
+        ).fetchone()
+        if inserted:
+            return inserted["id"], inserted["owner"], "create"
+        existing = self.db.execute(
+            """SELECT id,owner FROM tickets
+               WHERE space=? AND family=? AND kind=? AND proposal=? AND status='open'""",
+            args,
+        ).fetchone()
+        return existing["id"], existing["owner"], "link_existing"
+
+    def _baseline(self, trace, actor, workspace, snap, context, mode):
+        members = self.m["actors"].get(actor, {}).get("member", [])
+        if not members or (workspace and workspace not in members):
+            trace.log("retrieval_skipped", reason="scope_denied")
+            return trace.finish(
+                self.db, status="deny", answer="当前无访问权限。", citations=[]
+            )
+        evidence = []
+        if mode == "rag":
+            clause, params = self._readable(actor, snap["seq"])
+            query = " ".join(
+                [turn["user"] for turn in context.get("history", [])]
+                + [context["question"]]
+            )
+            ranked = self._rank(query, clause, params)
+            trace.log(
+                "retrieve",
+                method="FTS5/BM25",
+                candidates=[
+                    dict(ref=row["ref"], space=row["space"], score=row["score"])
+                    for row in ranked
+                ],
+            )
+            evidence = [self._evidence(row) for row in ranked]
+        else:
+            trace.log("retrieval_skipped", reason="bare_model")
+
+        # All data for the chosen release is in memory before the remote call.
+        self.db.commit()
+        output, problem = self.model.generate(trace, context, evidence)
+        if problem in ("invalid_json", "invalid_fields", "incomplete_response"):
+            trace.log("model_validation", decision="rejected", reason=problem)
+            output, problem = self.model.generate(
+                trace,
+                context,
+                evidence,
+                "请根据同一份材料重新回答，只输出合法的 JSON 对象。字段名都加英文双引号，"
+                '包含 "status"、"answer"、"amount"、"unit" 和 "citations"。',
+            )
+            if not problem:
+                trace.log("model_validation", decision="accepted")
+        if problem:
+            if problem != "provider_error":
+                trace.log("model_validation", decision="rejected", reason=problem)
+            return trace.finish(
+                self.db,
+                status="model_error",
+                answer="模型调用或输出解析失败。",
+                citations=[],
+                model_status=problem,
+            )
+        return trace.finish(
+            self.db,
+            **{
+                key: output.get(key)
+                for key in ("status", "answer", "citations", "amount", "unit")
+            },
+            model_status="ok",
+        )
+
+    def ask(
+        self,
+        actor,
+        workspace,
+        question,
+        as_of,
+        release=None,
+        mode="template",
+        history=(),
+        continue_from=None,
+    ):
+        snap = self._release(release)
+        at = instant(as_of)
+        tr = Trace(
+            actor,
+            "ask",
+            dict(
+                question=question,
+                workspace=workspace,
+                as_of=at,
+                release=snap["name"],
+                mode=mode,
+            ),
+        )
+        context = {
+            "question": question,
+            "as_of": at,
+            "workspace": self.m["spaces"].get(workspace, {}).get("name"),
+        }
+        if mode != "template" and self.model is None:
+            raise ValueError("此模式需要配置模型")
+        if history:
+            tr.data["request"]["history"] = list(history)
+        if mode in ("bare", "rag"):
+            if history:
+                context["history"] = list(history)
+            return self._baseline(tr, actor, workspace, snap, context, mode)
+
+        project, scope_status = self._scope(actor, workspace, question)
+        tr.log("scope", decision=scope_status, project=project)
+
+        def answer(status, message, refs=(), renderer="local_template", **fields):
+            tr.log("render", renderer=renderer, evidence_ids=list(refs))
+            return tr.finish(
+                self.db,
+                status=status,
+                answer=message,
+                citations=list(refs),
+                space=project,
+                **fields,
+            )
+
+        if scope_status == "deny":
+            tr.log("retrieval_skipped", reason="scope_denied")
+            return answer("deny", "当前无访问权限。")
+        topics = [
+            f for f, aliases in TOPICS.items() if any(a in question for a in aliases)
+        ]
+        resumed = None
+        if not topics and continue_from and project is not None:
+            name = self.m["spaces"][project]["name"]
+            if re.fullmatch(
+                r"(?:换到|切到)?s*" + re.escape(name) + r"(?:项目)?[呢吧吗。？?!！s]*",
+                question.strip(),
+            ):
+                resumed = self._prior_intent(actor, continue_from, mode)
+                if resumed:
+                    topics = [resumed["family"]]
+                    tr.log(
+                        "resume_intent",
+                        source_run_id=continue_from,
+                        family=topics[0],
+                        project=project,
+                    )
+        tr.log("intent", matched_families=topics)
+        special = None
+        if len(topics) == 1:
+            family = topics[0]
+            if resumed:
+                special = resumed.get("special")
+            elif family in SPECIAL_SCOPES and SPECIAL_SCOPES[family][0] in question:
+                special = SPECIAL_SCOPES[family][0]
+            tr.data["continuation"] = {"family": family, "special": special}
+        if scope_status == "clarify":
+            return answer("clarify", "请指定本次查询的一个项目。")
+        if len(topics) != 1:
+            return answer(
+                "clarify",
+                "请指定要查询的补贴事项。当前支持午餐、夜间返程和现场物料额度。",
+            )
+        scope_clause, scope_params = self._readable(actor, snap["seq"], project)
+        clause = scope_clause + " AND c.family=? "
+        params = (*scope_params, family)
+        ranked = self._rank(question + " " + " ".join(TOPICS[family]), clause, params)
+        tr.log(
+            "retrieve",
+            family=family,
+            method="FTS5/BM25",
+            candidates=[
+                dict(ref=row["ref"], space=row["space"], score=row["score"])
+                for row in ranked
+            ],
+        )
+        if not ranked and not special:
+            return answer(
+                "need_evidence", "授权范围内没有找到该事项的依据。", family=family
+            )
+        rows = self.db.execute(
+            "SELECT c.*,d.space,d.source_type,d.recorded_on,d.digest FROM chunks c JOIN docs d ON c.doc=d.id "
+            + clause
+            + " ORDER BY c.ref",
+            params,
+        ).fetchall()
+        active = [r for r in rows if r["amount"] is not None and r["starts"] <= at]
+        replaced = {r["replaces"] for r in active}
+        winners = []
+        for r in rows:
+            if r["amount"] is None:
+                reason = "not_signed_limit"
+            elif r["starts"] > at:
+                reason = "not_yet_effective"
+            elif r["ref"] in replaced:
+                reason = "superseded"
+            else:
+                reason = "effective"
+                winners.append(r)
+            tr.log(
+                "rule_check",
+                ref=r["ref"],
+                source_type=r["source_type"],
+                valid_from=r["starts"],
+                replaces=r["replaces"],
+                decision=reason,
+            )
+        if special:
+            extra = self._rank(SPECIAL_SCOPES[family][1], scope_clause, scope_params)
+            tr.log(
+                "retrieve",
+                scope_retry=True,
+                project=project,
+                family=family,
+                method="FTS5/BM25",
+                candidates=[
+                    dict(ref=row["ref"], space=row["space"], score=row["score"])
+                    for row in extra
+                ],
+            )
+            refs = [row["ref"] for row in winners]
+            proposal = f"核实{special}适用的{LABELS[family]}规则"
+            ticket, owner, decision = self._ticket(
+                project, family, "supplement", proposal
+            )
+            leads = [
+                row["ref"]
+                for row in extra
+                if special in row["body"] and row["ref"] not in refs
+            ]
+            tr.log(
+                "supplement_ticket",
+                ticket=ticket,
+                owner=owner,
+                decision=decision,
+                evidence_ids=refs,
+                follow_up_candidates=leads,
+            )
+            if winners and family == "meal":
+                explanation = "现有午餐条款适用于正式驻场员工。"
+            elif winners and family == "kit":
+                explanation = "现有物料额度条款适用于普通场次。"
+            else:
+                explanation = ""
+            return answer(
+                "need_evidence",
+                f"{explanation}缺少可确认{special}标准的专项依据，已将补证单交给{owner}。",
+                refs,
+                family=family,
+                ticket=ticket,
+                owner=owner,
+            )
+        if not winners:
+            return answer(
+                "need_evidence", "该时点缺少有效的已签发条款。", family=family
+            )
+        project_rules = [row for row in winners if row["space"] == project]
+        if len({row["amount"] for row in project_rules}) > 1:
+            refs = [row["ref"] for row in project_rules]
+            ticket, owner, decision = self._ticket(
+                project, family, "confirm", "同级条款冲突 " + " / ".join(refs)
+            )
+            self.db.executemany(
+                "INSERT OR IGNORE INTO ticket_evidence(ticket,ref) VALUES(?,?)",
+                [(ticket, ref) for ref in refs],
+            )
+            for row in project_rules:
+                tr.log(
+                    "evidence",
+                    ref=row["ref"],
+                    source_sha256=row["digest"],
+                    quote=row["body"],
+                )
+            tr.log(
+                "conflict_ticket",
+                ticket=ticket,
+                owner=owner,
+                decision=decision,
+                evidence_ids=refs,
+            )
+            alternatives = "；".join(
+                f"{row['ref']} 为 {row['amount']} 元/{UNITS[family]}"
+                for row in project_rules
+            )
+            return answer(
+                "conflict",
+                f"两份或以上同时有效的正式条款给出了不同口径。{alternatives}。已提交给{owner}确认。",
+                refs,
+                family=family,
+                ticket=ticket,
+                owner=owner,
+            )
+        if len({row["amount"] for row in winners}) > 1:
+            return answer(
+                "need_evidence", "项目与通用口径的适用关系需要确认。", family=family
+            )
+        r = (project_rules or winners)[0]
+        value = r["amount"]
+        unit = UNITS[family]
+        scope_name = self.m["spaces"][project]["name"]
+        refs = [r["ref"]]
+        renderer = "local_template"
+        fields = {}
+        tr.log("evidence", ref=r["ref"], source_sha256=r["digest"], quote=r["body"])
+        if mode == "harness":
+            self.db.commit()
+            selected = {**self._evidence(r), "valid_from": r["starts"]}
+            model_context = {**context, "resolved_project": scope_name}
+            if resumed:
+                model_context["question"] = (
+                    f"{scope_name}{LABELS[family]}的额度上限是多少？"
+                )
+            correction = None
+            for _ in range(2):
+                output, problem = self.model.generate(
+                    tr, model_context, [selected], correction
+                )
+                if output is not None:
+                    if (
+                        output["status"] == "answer"
+                        and type(output.get("amount")) is int
+                        and (output["amount"], output.get("unit"), output["citations"])
+                        == (value, unit, refs)
+                    ):
+                        value, unit, refs = (
+                            output["amount"],
+                            output["unit"],
+                            output["citations"],
+                        )
+                        renderer = "validated_model_fields"
+                        fields["model_status"] = "accepted"
+                        tr.log("model_validation", decision="accepted")
+                        break
+                    problem = "fact_or_citation_mismatch"
+                tr.log("model_validation", decision="rejected", reason=problem)
+                fields["model_status"] = f"fallback:{problem}"
+                if problem == "provider_error":
+                    break
+                correction = "请只根据已裁决的条款返回金额、规范单位和对应的证据 ID。"
+        msg = f"{scope_name}{LABELS[family]}上限为 {value} 元/{unit}。"
+        if family == "ride":
+            msg += "同一车次不按人头叠加。"
+        proposals = self._explain_proposals(
+            tr, question, rows, project, family, at, value
+        )
+        if proposals:
+            advisory_refs = [ref for ref, _ in proposals]
+            for ref, amounts in proposals:
+                values = "、".join(f"{amount} 元" for amount in amounts)
+                msg += f"{ref} 中的 {values} 仍是提议或讨论，未作为现行额度。"
+            fields.update(decisive_citations=refs, advisory_citations=advisory_refs)
+            refs = refs + advisory_refs
+        return answer(
+            "answer",
+            msg,
+            refs,
+            renderer=renderer,
+            family=family,
+            amount=value,
+            unit=unit,
+            **fields,
+        )
+
+    def feedback(self, actor, run_id, proposal):
+        tr = Trace(actor, "feedback", {"source_run": run_id})
+        source = self.db.execute(
+            "SELECT data FROM runs WHERE id=? AND actor=? AND operation='ask'",
+            (run_id, actor),
+        ).fetchone()
+        if not source:
+            return tr.finish(self.db, status="deny", answer="当前无访问权限。")
+        result = json.loads(source["data"])["result"]
+        if result["status"] != "answer" or "family" not in result:
+            raise ValueError("当前接口接受针对已答规则的改动建议")
+        space, family = result["space"], result["family"]
+        proposal = " ".join(proposal.split())
+        if not proposal:
+            raise ValueError("请提供修改建议")
+        ticket_id, owner, action = self._ticket(
+            space, family, "change_request", proposal
+        )
+        feedback_id = self.db.execute(
+            "INSERT INTO feedback(run_id,ticket) VALUES(?,?)", (run_id, ticket_id)
+        ).lastrowid
+        tr.log(
+            "feedback_saved",
+            decision=action,
+            ticket=ticket_id,
+            feedback=feedback_id,
+            space=space,
+            family=family,
+            owner=owner,
+            proposal=proposal,
+        )
+        return tr.finish(self.db, status="ticket_open", ticket=ticket_id, owner=owner)
+
+    def publish(self, actor, ticket_id, release):
+        tr = Trace(actor, "publish", {"ticket": ticket_id, "release": release})
+        ticket = self.db.execute(
+            "SELECT * FROM tickets WHERE id=?", (ticket_id,)
+        ).fetchone()
+        owners = self.m["actors"].get(actor, {}).get("owner", [])
+        if not ticket or ticket["space"] not in owners:
+            tr.log("authorize", decision="deny")
+            return tr.finish(self.db, status="deny", answer="当前无发布权限。")
+        tr.log("authorize", decision="owner", space=ticket["space"])
+        if ticket["kind"] == "supplement":
+            raise ValueError("现有发布入口用于变更已确认的额度，补证单需要专项签发依据")
+        if ticket["status"] == "resolved" and ticket["release_name"] == release:
+            tr.log("already_published", release=release)
+            return tr.finish(
+                self.db, status="published", release=release, ticket=ticket_id
+            )
+        spec = self.m["releases"].get(release, {})
+        ids = spec.get("add", [])
+        if (
+            not ids
+            or ticket["status"] != "open"
+            or spec.get("parent") != self._release()["name"]
+        ):
+            raise ValueError("发布清单、工单状态或父快照不匹配")
+        if any(self.docs[d]["space"] != ticket["space"] for d in ids):
+            raise ValueError("签发单与工单项目不匹配")
+        self._load(release, ids, tr)
+        seq = self._release(release)["seq"]
+        supported = self.db.execute(
+            """SELECT 1 FROM chunks c JOIN docs d ON d.id=c.doc
+            WHERE d.release_seq=? AND c.family=? AND c.amount IS NOT NULL AND c.replaces IS NOT NULL""",
+            (seq, ticket["family"]),
+        ).fetchone()
+        if not supported:
+            raise ValueError("签发单没有该工单对应的规则变更")
+        self.db.execute(
+            "UPDATE tickets SET status='resolved',release_name=? WHERE id=?",
+            (release, ticket_id),
+        )
+        tr.log("resolve_ticket", ticket=ticket_id, release=release)
+        return tr.finish(self.db, status="published", release=release, ticket=ticket_id)
+
+
+def execute(db, h, command, **params):
+    # The write lock covers deduplication, snapshot activation and trace persistence.
+    with db:
+        baseline = command == "ask" and params.get("mode") in ("bare", "rag")
+        db.execute("BEGIN" if baseline else "BEGIN IMMEDIATE")
+        return getattr(h, command)(**params)
+
+
+def main():
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--db", type=Path, default=ROOT / "local.sqlite3")
+    sub = cli.add_subparsers(dest="command", required=True)
+    sub.add_parser("ingest")
+    ask = sub.add_parser("ask")
+    ask.add_argument("--actor", required=True)
+    ask.add_argument("--workspace")
+    ask.add_argument("--as-of", required=True, help="带时区的业务时点")
+    ask.add_argument("--release", help="默认最新已发布快照")
+    ask.add_argument("--continue-from", help="上一轮同用户问答的运行编号")
+    ask.add_argument(
+        "--mode", choices=("template", "bare", "rag", "harness"), default="template"
+    )
+    ask.add_argument("question")
+    feed = sub.add_parser("feedback")
+    feed.add_argument("--actor", required=True)
+    feed.add_argument("--run-id", required=True)
+    feed.add_argument("proposal")
+    pub = sub.add_parser("publish")
+    pub.add_argument("--actor", required=True)
+    pub.add_argument("--ticket-id", required=True, type=int)
+    pub.add_argument("--release", required=True)
+    dump = sub.add_parser("trace", help="本机管理员导出审计记录")
+    dump.add_argument("--run-id")
+    args = vars(cli.parse_args())
+    database = args.pop("db")
+    command = args.pop("command")
+    with closing(sqlite3.connect(database, timeout=10)) as db:
+        h = Harness(db)
+        if command == "trace":
+            run_id = args["run_id"]
+            rows = (
+                db.execute("SELECT data FROM runs WHERE id=?", (run_id,))
+                if run_id
+                else db.execute("SELECT data FROM runs ORDER BY rowid")
+            )
+            for row in rows:
+                print(row["data"])
+            return
+        if command == "ask" and args["mode"] != "template":
+            with closing(ChatModel.connect()) as model:
+                h.model = model
+                trace = execute(db, h, command, **args)
+        else:
+            trace = execute(db, h, command, **args)
+        print(encode({"run_id": trace["run_id"], **trace["result"]}))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, sqlite3.Error) as error:
+        sys.exit(str(error))

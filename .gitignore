@@ -26,3 +26,15 @@ __pycache__/
 !/runs/dev-deepseek-01/
 !/runs/dev-deepseek-replay/
 !/runs/dev-deepseek-v1-fixes/
+!/runs/conflict-dev-v1/
+!/runs/cli-conflict-regression/
+!/runs/dev-deepseek-v1-full/
+!/runs/dev-deepseek-v2-full/
+!/runs/eval-frozen/
+!/runs/holdout-deepseek-01/
+!/runs/holdout-deepseek-replay/
+!/runs/v3-followup-local/
+!/runs/v3-followup-deepseek/
+!/runs/v3-t20-regression/
+!/runs/cli-v3-regression/
+!/runs/conflict-dev-v3/

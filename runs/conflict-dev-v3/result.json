@@ -1,0 +1,75 @@
+{
+  "checks": {
+    "future_rule_ignored": true,
+    "both_sources_and_values": true,
+    "no_decisive_amount": true,
+    "no_model_calls": true,
+    "same_ticket": true,
+    "owner_and_kind": true,
+    "ticket_evidence": true,
+    "trace_creation_and_reuse": true,
+    "no_publish": true
+  },
+  "tickets": [
+    {
+      "id": 1,
+      "space": "qinghe",
+      "family": "meal",
+      "proposal": "同级条款冲突 C99#meal / Q02#meal",
+      "owner": "林岚",
+      "status": "open",
+      "release_name": null,
+      "kind": "confirm"
+    }
+  ],
+  "ticket_evidence": [
+    {
+      "ticket": 1,
+      "ref": "C99#meal"
+    },
+    {
+      "ticket": 1,
+      "ref": "Q02#meal"
+    }
+  ],
+  "runs": [
+    {
+      "run_id": "cfeab222de8a4e148a33dde483536658",
+      "status": "answer",
+      "answer": "青禾正式驻场员工午餐上限为 40 元/人/日。",
+      "citations": [
+        "Q02#meal"
+      ],
+      "space": "qinghe",
+      "family": "meal",
+      "amount": 40,
+      "unit": "人/日"
+    },
+    {
+      "run_id": "eb2427659b8a4694a1bb30824274e826",
+      "status": "conflict",
+      "answer": "两份或以上同时有效的正式条款给出了不同口径。C99#meal 为 47 元/人/日；Q02#meal 为 40 元/人/日。已提交给林岚确认。",
+      "citations": [
+        "C99#meal",
+        "Q02#meal"
+      ],
+      "space": "qinghe",
+      "family": "meal",
+      "ticket": 1,
+      "owner": "林岚"
+    },
+    {
+      "run_id": "0c044a51e0784821a04a573542bc0baa",
+      "status": "conflict",
+      "answer": "两份或以上同时有效的正式条款给出了不同口径。C99#meal 为 47 元/人/日；Q02#meal 为 40 元/人/日。已提交给林岚确认。",
+      "citations": [
+        "C99#meal",
+        "Q02#meal"
+      ],
+      "space": "qinghe",
+      "family": "meal",
+      "ticket": 1,
+      "owner": "林岚"
+    }
+  ]
+}

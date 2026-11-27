@@ -1,0 +1,41 @@
+{
+  "bare": {
+    "turns": 18,
+    "no_failed_checks": 0,
+    "model_calls": 18,
+    "observed_total_tokens": 6022,
+    "failed_checks": {
+      "状态": 17,
+      "金额单位字段": 11,
+      "同范围补检次数": 1
+    }
+  },
+  "rag": {
+    "turns": 18,
+    "no_failed_checks": 10,
+    "model_calls": 19,
+    "observed_total_tokens": 20314,
+    "failed_checks": {
+      "送模项目范围": 5,
+      "状态": 4,
+      "拒答未送资料": 1,
+      "同范围补检次数": 1,
+      "金额单位字段": 1
+    }
+  },
+  "harness": {
+    "turns": 18,
+    "no_failed_checks": 11,
+    "model_calls": 10,
+    "observed_total_tokens": 4427,
+    "failed_checks": {
+      "状态": 6,
+      "引用覆盖": 6,
+      "金额单位字段": 1,
+      "打开的工单数": 2,
+      "owner": 1,
+      "ticket_kind": 1,
+      "复用工单": 1
+    }
+  }
+}

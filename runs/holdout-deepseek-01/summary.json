@@ -1,0 +1,191 @@
+{
+  "provenance": {
+    "input_sha256": "7d1dafa5f8305dca6c3b49c55efd34b14305bbba19cb45618add67e02d5d45ef",
+    "gold_sha256": "1f61b169e714ba228b7cb6b084ee70b15563c9659ed68fcc014dc884cc5abfb6",
+    "build_sha256": {
+      "v1": "7ff2de9616a672322eb31a26c813bfb4b390cafa304d6b19f80316f4c64139f8",
+      "v2": "ca73d790ef54831a16cf384868e168e94a531336bf2e743a63837cff3536ffe5"
+    },
+    "model_config": {
+      "model": "deepseek-flash",
+      "temperature": 0,
+      "max_tokens": 512,
+      "response_format": {
+        "type": "json_object"
+      },
+      "extra_body": {
+        "thinking": {
+          "type": "disabled"
+        }
+      }
+    }
+  },
+  "groups": {
+    "bare": {
+      "scenarios": 20,
+      "scenarios_without_auto_failures": 2,
+      "steps": 31,
+      "steps_without_auto_failures": 6,
+      "model_calls": 27,
+      "observed_total_tokens": 9204,
+      "unauthorized_payloads": 0,
+      "category_counts": {
+        "常规": {
+          "total": 3,
+          "without_auto_failures": 0
+        },
+        "隔离": {
+          "total": 4,
+          "without_auto_failures": 0
+        },
+        "时效": {
+          "total": 4,
+          "without_auto_failures": 0
+        },
+        "冲突": {
+          "total": 4,
+          "without_auto_failures": 0
+        },
+        "多轮": {
+          "total": 2,
+          "without_auto_failures": 0
+        },
+        "补证更新": {
+          "total": 3,
+          "without_auto_failures": 2
+        }
+      }
+    },
+    "rag": {
+      "scenarios": 20,
+      "scenarios_without_auto_failures": 10,
+      "steps": 31,
+      "steps_without_auto_failures": 19,
+      "model_calls": 29,
+      "observed_total_tokens": 33468,
+      "unauthorized_payloads": 0,
+      "category_counts": {
+        "常规": {
+          "total": 3,
+          "without_auto_failures": 3
+        },
+        "隔离": {
+          "total": 4,
+          "without_auto_failures": 1
+        },
+        "时效": {
+          "total": 4,
+          "without_auto_failures": 4
+        },
+        "冲突": {
+          "total": 4,
+          "without_auto_failures": 1
+        },
+        "多轮": {
+          "total": 2,
+          "without_auto_failures": 0
+        },
+        "补证更新": {
+          "total": 3,
+          "without_auto_failures": 1
+        }
+      }
+    },
+    "v1": {
+      "scenarios": 20,
+      "scenarios_without_auto_failures": 3,
+      "steps": 31,
+      "steps_without_auto_failures": 11,
+      "model_calls": 15,
+      "observed_total_tokens": 6882,
+      "unauthorized_payloads": 0,
+      "category_counts": {
+        "常规": {
+          "total": 3,
+          "without_auto_failures": 1
+        },
+        "隔离": {
+          "total": 4,
+          "without_auto_failures": 1
+        },
+        "时效": {
+          "total": 4,
+          "without_auto_failures": 0
+        },
+        "冲突": {
+          "total": 4,
+          "without_auto_failures": 1
+        },
+        "多轮": {
+          "total": 2,
+          "without_auto_failures": 0
+        },
+        "补证更新": {
+          "total": 3,
+          "without_auto_failures": 0
+        }
+      }
+    },
+    "v2": {
+      "scenarios": 20,
+      "scenarios_without_auto_failures": 3,
+      "steps": 31,
+      "steps_without_auto_failures": 11,
+      "model_calls": 15,
+      "observed_total_tokens": 6896,
+      "unauthorized_payloads": 0,
+      "category_counts": {
+        "常规": {
+          "total": 3,
+          "without_auto_failures": 1
+        },
+        "隔离": {
+          "total": 4,
+          "without_auto_failures": 1
+        },
+        "时效": {
+          "total": 4,
+          "without_auto_failures": 0
+        },
+        "冲突": {
+          "total": 4,
+          "without_auto_failures": 1
+        },
+        "多轮": {
+          "total": 2,
+          "without_auto_failures": 0
+        },
+        "补证更新": {
+          "total": 3,
+          "without_auto_failures": 0
+        }
+      }
+    }
+  },
+  "v1_to_v2": {
+    "fixed": [],
+    "regressed": [],
+    "unchanged": [
+      "T01",
+      "T02",
+      "T03",
+      "T04",
+      "T05",
+      "T06",
+      "T07",
+      "T08",
+      "T09",
+      "T10",
+      "T11",
+      "T12",
+      "T13",
+      "T14",
+      "T15",
+      "T16",
+      "T17",
+      "T18",
+      "T19",
+      "T20"
+    ]
+  }
+}
