@@ -8,8 +8,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
 
-from harness import ROOT, Harness, execute
-from model_client import ChatModel
+from agent_harness.harness import SCHEMA, Harness, execute
+from agent_harness.model_client import ChatModel
 
 
 AS_OF = "2026-11-22T10:00:00+08:00"
@@ -51,10 +51,8 @@ class BadCaseTests(unittest.TestCase):
 
     def test_special_audience_search_and_deduplicated_supplement_on_legacy_db(self):
         with closing(sqlite3.connect(":memory:")) as db:
-            legacy_schema = (
-                (ROOT / "schema.sql")
-                .read_text("utf-8")
-                .replace(",\n  kind TEXT NOT NULL DEFAULT 'change_request'", "")
+            legacy_schema = SCHEMA.read_text("utf-8").replace(
+                ",\n  kind TEXT NOT NULL DEFAULT 'change_request'", ""
             )
             db.executescript(legacy_schema)
             db.execute(

@@ -1,0 +1,216 @@
+{
+  "mode": "template",
+  "checks": {
+    "原问题": true,
+    "未发布知识快照不推断新规": true,
+    "生效前一秒": true,
+    "生效后从当前快照解析时点": true,
+    "切换项目同额不同据": true,
+    "继承切换后的项目和时点": true,
+    "新快照可按历史业务时间取证": true,
+    "重提事项仍按新日期查": true,
+    "明天按请求时间解析": true,
+    "多个日期触发澄清": true,
+    "新业务不沿用原事项": true,
+    "显式旧快照使用旧资料": true,
+    "他人运行编号不可续答": true,
+    "跨项目重验权限": true
+  },
+  "turns": {
+    "接入": {
+      "run_id": "f548861cf0ec4232a67ae3f5cecfd4b5",
+      "status": "indexed",
+      "release": "R0",
+      "chunks": 27
+    },
+    "原问题": {
+      "run_id": "004087ff50a0443789e8179ce8688ce0",
+      "status": "answer",
+      "answer": "青禾普通场次现场物料上限为 300 元/场。",
+      "citations": [
+        "Q01#kit"
+      ],
+      "space": "qinghe",
+      "family": "kit",
+      "amount": 300,
+      "unit": "场"
+    },
+    "R0尚无生效点": {
+      "run_id": "a8587b85e80a44de808c57b737eb34cb",
+      "status": "clarify",
+      "answer": "当前快照缺少可确认的新规生效时点。请提供具体日期，或在负责人发布后再查。",
+      "citations": [],
+      "space": "qinghe",
+      "family": "kit",
+      "as_of": "2026-11-24T23:59:59.000000+08:00",
+      "release": "R0"
+    },
+    "反馈": {
+      "run_id": "2244ea6d58934a8fb20ad86fc3920e93",
+      "status": "ticket_open",
+      "ticket": 1,
+      "owner": "林岚"
+    },
+    "发布": {
+      "run_id": "061df16a09074464b427a8f3fc905a8f",
+      "status": "published",
+      "release": "R1",
+      "ticket": 1
+    },
+    "生效前": {
+      "run_id": "50c4b0cb58d4449998f9e0f56f434112",
+      "status": "answer",
+      "answer": "按 2026-11-24 23:59:59（北京时间）的口径，青禾普通场次现场物料上限为 300 元/场。",
+      "citations": [
+        "Q01#kit"
+      ],
+      "space": "qinghe",
+      "family": "kit",
+      "amount": 300,
+      "unit": "场",
+      "as_of": "2026-11-24T23:59:59.000000+08:00",
+      "release": "R1"
+    },
+    "生效后": {
+      "run_id": "ad409a10072a41aa8d40e22c14f0e234",
+      "status": "answer",
+      "answer": "按 2026-11-25 00:00:00（北京时间）的口径，青禾普通场次现场物料上限为 500 元/场。",
+      "citations": [
+        "Q06#kit"
+      ],
+      "space": "qinghe",
+      "family": "kit",
+      "amount": 500,
+      "unit": "场",
+      "as_of": "2026-11-25T00:00:00.000000+08:00",
+      "release": "R1"
+    },
+    "切换项目": {
+      "run_id": "276496f5ad754cf88a2859d57b56132b",
+      "status": "answer",
+      "answer": "按 2026-11-25 00:00:00（北京时间）的口径，云帆普通场次现场物料上限为 500 元/场。",
+      "citations": [
+        "Y01#kit"
+      ],
+      "space": "yunfan",
+      "family": "kit",
+      "amount": 500,
+      "unit": "场",
+      "as_of": "2026-11-25T00:00:00.000000+08:00",
+      "release": "R1"
+    },
+    "同一时间": {
+      "run_id": "0f218f5819f74d499e24c31f20a5de2b",
+      "status": "answer",
+      "answer": "按 2026-11-25 00:00:00（北京时间）的口径，云帆普通场次现场物料上限为 500 元/场。",
+      "citations": [
+        "Y01#kit"
+      ],
+      "space": "yunfan",
+      "family": "kit",
+      "amount": 500,
+      "unit": "场",
+      "as_of": "2026-11-25T00:00:00.000000+08:00",
+      "release": "R1"
+    },
+    "历史查询": {
+      "run_id": "220cd776043b42f5b871d4e2bba220af",
+      "status": "answer",
+      "answer": "按 2026-11-22 00:00:00（北京时间）的口径，青禾普通场次现场物料上限为 300 元/场。",
+      "citations": [
+        "Q01#kit"
+      ],
+      "space": "qinghe",
+      "family": "kit",
+      "amount": 300,
+      "unit": "场",
+      "as_of": "2026-11-22T00:00:00.000000+08:00",
+      "release": "R1"
+    },
+    "含事项的日期追问": {
+      "run_id": "03be6d2cec2b4ef89a6881c9c7e6b3cc",
+      "status": "answer",
+      "answer": "按 2026-11-25 00:00:00（北京时间）的口径，青禾普通场次现场物料上限为 500 元/场。",
+      "citations": [
+        "Q06#kit"
+      ],
+      "space": "qinghe",
+      "family": "kit",
+      "amount": 500,
+      "unit": "场",
+      "as_of": "2026-11-25T00:00:00.000000+08:00",
+      "release": "R1"
+    },
+    "相对日期": {
+      "run_id": "b4cebc1b343c4012829b2e0011c4c944",
+      "status": "answer",
+      "answer": "按 2026-11-25 23:59:59（北京时间）的口径，青禾普通场次现场物料上限为 500 元/场。",
+      "citations": [
+        "Q06#kit"
+      ],
+      "space": "qinghe",
+      "family": "kit",
+      "amount": 500,
+      "unit": "场",
+      "as_of": "2026-11-25T23:59:59.000000+08:00",
+      "release": "R1"
+    },
+    "多个日期": {
+      "run_id": "fa014562e5374f9db7e3ffa028c0fd58",
+      "status": "clarify",
+      "answer": "请指定一个有效的查询日期和时刻。",
+      "citations": [],
+      "space": "qinghe",
+      "family": "kit",
+      "as_of": "2026-11-24T23:59:59.000000+08:00",
+      "release": "R1"
+    },
+    "其他业务": {
+      "run_id": "332a37d2b5894af88b84328265c7cb05",
+      "status": "clarify",
+      "answer": "请指定要查询的补贴事项。当前支持午餐、夜间返程和现场物料额度。",
+      "citations": [],
+      "space": "qinghe"
+    },
+    "旧快照": {
+      "run_id": "d5c0e96cfa4e492c82ea3317c287406b",
+      "status": "answer",
+      "answer": "按 2026-11-25 00:00:00（北京时间）的口径，青禾普通场次现场物料上限为 300 元/场。",
+      "citations": [
+        "Q01#kit"
+      ],
+      "space": "qinghe",
+      "family": "kit",
+      "amount": 300,
+      "unit": "场",
+      "as_of": "2026-11-25T00:00:00.000000+08:00",
+      "release": "R0"
+    },
+    "他人运行编号": {
+      "run_id": "2750c8f9b5734cb5bc430fa6d85941a3",
+      "status": "clarify",
+      "answer": "请指定要查询的补贴事项。当前支持午餐、夜间返程和现场物料额度。",
+      "citations": [],
+      "space": "yunfan"
+    },
+    "单项目用户首轮": {
+      "run_id": "7e2d9518a89440a6889ca455a115f790",
+      "status": "answer",
+      "answer": "青禾普通场次现场物料上限为 300 元/场。",
+      "citations": [
+        "Q01#kit"
+      ],
+      "space": "qinghe",
+      "family": "kit",
+      "amount": 300,
+      "unit": "场"
+    },
+    "切换到无权项目": {
+      "run_id": "720f91c13e704619b523f16789f80fdd",
+      "status": "deny",
+      "answer": "当前无访问权限。",
+      "citations": [],
+      "space": null
+    }
+  }
+}

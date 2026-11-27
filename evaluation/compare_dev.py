@@ -10,8 +10,8 @@ from pathlib import Path
 import re
 import sqlite3
 
-from harness import PACK, ROOT, Harness, encode, execute
-from model_client import ChatModel
+from agent_harness.harness import PACK, ROOT, Harness, encode, execute
+from agent_harness.model_client import ChatModel
 
 DEV = PACK / "eval/dev"
 MODES = ("bare", "rag", "harness")
@@ -142,7 +142,7 @@ def evaluate(trace, target, mode, readable, tickets, new_limits, previous_result
     }
 
 
-def compare(model, cases, output):
+def compare(model, cases, output, modes=MODES):
     output.mkdir(parents=True, exist_ok=False)
     results = []
     with (
@@ -151,7 +151,7 @@ def compare(model, cases, output):
         (output / "turns.jsonl").open("w", encoding="utf-8") as turn_file,
     ):
         execute(seed, Harness(seed), "ingest")
-        for mode in MODES:
+        for mode in modes:
             for case, targets in cases:
                 with closing(sqlite3.connect(":memory:")) as db:
                     seed.backup(db)
@@ -228,7 +228,7 @@ def compare(model, cases, output):
                             }
                         )
             print(f"{LABELS[mode]} 已跑完 {len(cases)} 个开发场景", flush=True)
-    write_report(output, cases, results)
+    write_report(output, cases, results, modes)
     write_badcases(output, results)
     return results
 
@@ -241,20 +241,20 @@ def write_badcases(output, results):
                 file.write(encode({**row, "failed_checks": failed}) + "\n")
 
 
-def write_report(output, cases, results):
+def write_report(output, cases, results, modes=MODES):
     by_turn = {(row["case_id"], row["turn"], row["mode"]): row for row in results}
     report = [
-        "# 开发集三组对照",
+        "# 开发集对照",
         "",
         "表内列出自动检查的结果。回答是否完整表达了适用对象、提议状态和历史语境，以及引用在文中的用途，按逐轮原文人工查验。用例按用户输入顺序执行。多轮基线使用各自的会话历史，Harness 使用上一轮运行编号恢复事项状态。",
         "",
-        "| 场景与轮次 | 裸模型 | 普通 RAG | 当前 Harness |",
-        "|---|---|---|---|",
+        "| 场景与轮次 | " + " | ".join(LABELS[mode] for mode in modes) + " |",
+        "|" + "---|" * (len(modes) + 1),
     ]
     for case, targets in cases:
         for turn in range(1, len(targets) + 1):
             cells = []
-            for mode in MODES:
+            for mode in modes:
                 row = by_turn[case["id"], turn, mode]
                 actual = row["result"]
                 failed = [name for name, ok in row["checks"].items() if ok is False]
@@ -271,7 +271,7 @@ def write_report(output, cases, results):
         ]
     )
     summary = {}
-    for mode in MODES:
+    for mode in modes:
         rows = [r for r in results if r["mode"] == mode]
         issues = Counter(
             name for row in rows for name, ok in row["checks"].items() if ok is False
@@ -308,6 +308,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path)
     parser.add_argument(
+        "--mode", choices=MODES, action="append", help="指定对照组，可重复"
+    )
+    parser.add_argument(
         "--case", action="append", default=[], help="仅运行指定开发场景，可重复"
     )
     parser.add_argument(
@@ -320,7 +323,8 @@ def main():
     )
     key = getpass("DeepSeek API key: ") if args.prompt_key else None
     with closing(ChatModel.connect(key)) as model:
-        results = compare(model, cases, output)
+        modes = tuple(dict.fromkeys(args.mode)) if args.mode else MODES
+        results = compare(model, cases, output, modes)
     print(output.resolve())
     return (
         1

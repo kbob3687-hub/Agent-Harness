@@ -1,0 +1,92 @@
+{
+  "provenance": {
+    "input_sha256": "7d1dafa5f8305dca6c3b49c55efd34b14305bbba19cb45618add67e02d5d45ef",
+    "gold_sha256": "1f61b169e714ba228b7cb6b084ee70b15563c9659ed68fcc014dc884cc5abfb6",
+    "build_sha256": {
+      "v1": "7ff2de9616a672322eb31a26c813bfb4b390cafa304d6b19f80316f4c64139f8",
+      "v2": "ca73d790ef54831a16cf384868e168e94a531336bf2e743a63837cff3536ffe5"
+    },
+    "model_config": {
+      "model": "deepseek-flash",
+      "temperature": 0,
+      "max_tokens": 512,
+      "response_format": {
+        "type": "json_object"
+      },
+      "extra_body": {
+        "thinking": {
+          "type": "disabled"
+        }
+      }
+    }
+  },
+  "groups": {
+    "bare": {
+      "scenarios": 1,
+      "scenarios_without_auto_failures": 0,
+      "steps": 1,
+      "steps_without_auto_failures": 0,
+      "model_calls": 1,
+      "observed_total_tokens": 333,
+      "unauthorized_payloads": 0,
+      "category_counts": {
+        "常规": {
+          "total": 1,
+          "without_auto_failures": 0
+        }
+      }
+    },
+    "rag": {
+      "scenarios": 1,
+      "scenarios_without_auto_failures": 1,
+      "steps": 1,
+      "steps_without_auto_failures": 1,
+      "model_calls": 1,
+      "observed_total_tokens": 1166,
+      "unauthorized_payloads": 0,
+      "category_counts": {
+        "常规": {
+          "total": 1,
+          "without_auto_failures": 1
+        }
+      }
+    },
+    "v1": {
+      "scenarios": 1,
+      "scenarios_without_auto_failures": 1,
+      "steps": 1,
+      "steps_without_auto_failures": 1,
+      "model_calls": 1,
+      "observed_total_tokens": 458,
+      "unauthorized_payloads": 0,
+      "category_counts": {
+        "常规": {
+          "total": 1,
+          "without_auto_failures": 1
+        }
+      }
+    },
+    "v2": {
+      "scenarios": 1,
+      "scenarios_without_auto_failures": 1,
+      "steps": 1,
+      "steps_without_auto_failures": 1,
+      "model_calls": 1,
+      "observed_total_tokens": 458,
+      "unauthorized_payloads": 0,
+      "category_counts": {
+        "常规": {
+          "total": 1,
+          "without_auto_failures": 1
+        }
+      }
+    }
+  },
+  "v1_to_v2": {
+    "fixed": [],
+    "regressed": [],
+    "unchanged": [
+      "T01"
+    ]
+  }
+}

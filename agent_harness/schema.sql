@@ -20,6 +20,11 @@ CREATE TABLE IF NOT EXISTS tickets(
   owner TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open', release_name TEXT,
   kind TEXT NOT NULL DEFAULT 'change_request'
 );
+CREATE TABLE IF NOT EXISTS ticket_evidence(
+  ticket INTEGER NOT NULL REFERENCES tickets,
+  ref TEXT NOT NULL REFERENCES chunks(ref),
+  PRIMARY KEY(ticket,ref)
+);
 CREATE TABLE IF NOT EXISTS runs(
   id TEXT PRIMARY KEY, actor TEXT NOT NULL, operation TEXT NOT NULL,
   data TEXT NOT NULL

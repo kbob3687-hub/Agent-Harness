@@ -1,0 +1,24 @@
+{
+  "version": "v2",
+  "build_sha256": "ca73d790ef54831a16cf384868e168e94a531336bf2e743a63837cff3536ffe5",
+  "dev_trace": "runs\\dev-deepseek-v2-full\\trace.jsonl",
+  "change": "D10 explicit amounts in unapproved proposals",
+  "model": "deepseek-flash",
+  "source_sha256": {
+    "config/manifest.json": "02ee9a2d880066214433f0ddb44c34cc244c664133a13dccc6b7a5119d43675b",
+    "corpus/R0/G01.md": "8db8e80ad260521925247a5786c23df8af59681c7fbdb3a5dee975433c812f33",
+    "corpus/R0/G02.md": "6d8f68f2b8390ff440be071e93e9a169a9d46c9c35d4b0b2736ff893f9501111",
+    "corpus/R0/Q01.md": "6187cf18e55db924b663fc6e40234eb6ad9ba8abb737c1e8a1327466683559d9",
+    "corpus/R0/Y01.md": "08b134027652fd2f6192710df83d1cc78f79516f1ecdb3d47ce8afd90d6a594b",
+    "corpus/R0/Q02.md": "4d06c8e3a08a2dba9b10aa3fe671486f88dd2162746d82a7b5cad9f1468c7358",
+    "corpus/R0/Y02.md": "46e99153f18c5d246bdb71c9b1347a50ada25418d27fb677ebf7b11a72204340",
+    "corpus/R0/Q03.md": "6a3f0e0dfb614eba45bd6a02406d3d9f67f1d89229e5256089a5fb167c978474",
+    "corpus/R0/Y03.md": "57ab28fe88fedf327c382104b5a7442c112c850de24b305d085c14c9da5cf8e2",
+    "corpus/R0/Q04.md": "e378051c5a7bbc89a859964d9080cb26828e5e0bf5e2dce5fea15c49ebecd478",
+    "corpus/R0/Y04.md": "64fdd8c2cae0a86f57f16c29403e97b24fb8de99c8bbd0316f289f2c38aba876",
+    "corpus/R0/Q05.md": "13baae96c69be1e45a392f93f63c1a297d7408037f7827e5e85474470cfdbf79",
+    "corpus/R0/Y05.md": "18554dfb1323df5933b5a55dce6e3263b457b8d9bad6295de8d5d70a8630f7d1",
+    "corpus/R0/Q07.md": "ebd4ed3dcd7381b1bf42ce5942ed44d35417ffa9f407f9f21647a9ff2c6f0509",
+    "fixtures/R1/Q06.md": "9a337533615749279bf7c371df86aa78a92e5ff88ce180352ae5c80218b484c4"
+  }
+}

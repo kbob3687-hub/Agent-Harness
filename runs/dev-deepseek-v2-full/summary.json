@@ -1,0 +1,17 @@
+{
+  "harness": {
+    "turns": 18,
+    "no_failed_checks": 12,
+    "model_calls": 10,
+    "observed_total_tokens": 4456,
+    "failed_checks": {
+      "状态": 6,
+      "引用覆盖": 5,
+      "金额单位字段": 1,
+      "打开的工单数": 2,
+      "owner": 1,
+      "ticket_kind": 1,
+      "复用工单": 1
+    }
+  }
+}

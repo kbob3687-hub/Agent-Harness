@@ -13,8 +13,9 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-ROOT = Path(__file__).resolve().parent
-DEV = ROOT / "补贴审批仿真包" / "eval" / "dev"
+from agent_harness.harness import PACK, ROOT
+
+DEV = PACK / "eval" / "dev"
 
 
 def lines(path):
@@ -30,7 +31,8 @@ def verify(output):
 
         def cli(*args):
             proc = subprocess.run(
-                [sys.executable, str(ROOT / "harness.py"), "--db", str(db), *args],
+                [sys.executable, "-m", "agent_harness", "--db", str(db), *args],
+                cwd=ROOT,
                 env={**os.environ, "PYTHONIOENCODING": "utf-8"},
                 capture_output=True,
                 encoding="utf-8",

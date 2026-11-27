@@ -9,8 +9,8 @@ from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
 
-from harness import PACK, ROOT, Harness, encode, execute
-from model_client import ChatModel
+from agent_harness.harness import PACK, ROOT, Harness, encode, execute
+from agent_harness.model_client import ChatModel
 
 
 def compare(model, output):

@@ -1,0 +1,227 @@
+{
+  "mode": "harness",
+  "checks": {
+    "原问题": true,
+    "未发布知识快照不推断新规": true,
+    "生效前一秒": true,
+    "生效后从当前快照解析时点": true,
+    "切换项目同额不同据": true,
+    "继承切换后的项目和时点": true,
+    "新快照可按历史业务时间取证": true,
+    "重提事项仍按新日期查": true,
+    "明天按请求时间解析": true,
+    "多个日期触发澄清": true,
+    "新业务不沿用原事项": true,
+    "显式旧快照使用旧资料": true,
+    "他人运行编号不可续答": true,
+    "跨项目重验权限": true,
+    "模型只收到目标项目新证据与解析时点": true
+  },
+  "turns": {
+    "接入": {
+      "run_id": "5e09179dc9e848878e139c1e44d450e2",
+      "status": "indexed",
+      "release": "R0",
+      "chunks": 27
+    },
+    "原问题": {
+      "run_id": "cd7710aa17b342739f60d989bd85d031",
+      "status": "answer",
+      "answer": "青禾普通场次现场物料上限为 300 元/场。",
+      "citations": [
+        "Q01#kit"
+      ],
+      "space": "qinghe",
+      "family": "kit",
+      "amount": 300,
+      "unit": "场",
+      "model_status": "accepted"
+    },
+    "R0尚无生效点": {
+      "run_id": "b20834a500e14306977a85a9aeff53b5",
+      "status": "clarify",
+      "answer": "当前快照缺少可确认的新规生效时点。请提供具体日期，或在负责人发布后再查。",
+      "citations": [],
+      "space": "qinghe",
+      "family": "kit",
+      "as_of": "2026-11-24T23:59:59.000000+08:00",
+      "release": "R0"
+    },
+    "反馈": {
+      "run_id": "58154c522e4f446ca90fee89182508fd",
+      "status": "ticket_open",
+      "ticket": 1,
+      "owner": "林岚"
+    },
+    "发布": {
+      "run_id": "5b8646f25ff34a608a89898969dffe50",
+      "status": "published",
+      "release": "R1",
+      "ticket": 1
+    },
+    "生效前": {
+      "run_id": "e39150b45468447696c7b5f83426b782",
+      "status": "answer",
+      "answer": "按 2026-11-24 23:59:59（北京时间）的口径，青禾普通场次现场物料上限为 300 元/场。",
+      "citations": [
+        "Q01#kit"
+      ],
+      "space": "qinghe",
+      "family": "kit",
+      "amount": 300,
+      "unit": "场",
+      "model_status": "accepted",
+      "as_of": "2026-11-24T23:59:59.000000+08:00",
+      "release": "R1"
+    },
+    "生效后": {
+      "run_id": "520ac5eb18ab4355af6bbf7e52f1189b",
+      "status": "answer",
+      "answer": "按 2026-11-25 00:00:00（北京时间）的口径，青禾普通场次现场物料上限为 500 元/场。",
+      "citations": [
+        "Q06#kit"
+      ],
+      "space": "qinghe",
+      "family": "kit",
+      "amount": 500,
+      "unit": "场",
+      "model_status": "accepted",
+      "as_of": "2026-11-25T00:00:00.000000+08:00",
+      "release": "R1"
+    },
+    "切换项目": {
+      "run_id": "37fb20d88c784b2986cc0b88026bc3a9",
+      "status": "answer",
+      "answer": "按 2026-11-25 00:00:00（北京时间）的口径，云帆普通场次现场物料上限为 500 元/场。",
+      "citations": [
+        "Y01#kit"
+      ],
+      "space": "yunfan",
+      "family": "kit",
+      "amount": 500,
+      "unit": "场",
+      "model_status": "accepted",
+      "as_of": "2026-11-25T00:00:00.000000+08:00",
+      "release": "R1"
+    },
+    "同一时间": {
+      "run_id": "197dcc056f624beea0b0e60fb811c188",
+      "status": "answer",
+      "answer": "按 2026-11-25 00:00:00（北京时间）的口径，云帆普通场次现场物料上限为 500 元/场。",
+      "citations": [
+        "Y01#kit"
+      ],
+      "space": "yunfan",
+      "family": "kit",
+      "amount": 500,
+      "unit": "场",
+      "model_status": "accepted",
+      "as_of": "2026-11-25T00:00:00.000000+08:00",
+      "release": "R1"
+    },
+    "历史查询": {
+      "run_id": "0271ff6a1c764bb48bf69e24e3271586",
+      "status": "answer",
+      "answer": "按 2026-11-22 00:00:00（北京时间）的口径，青禾普通场次现场物料上限为 300 元/场。",
+      "citations": [
+        "Q01#kit"
+      ],
+      "space": "qinghe",
+      "family": "kit",
+      "amount": 300,
+      "unit": "场",
+      "model_status": "accepted",
+      "as_of": "2026-11-22T00:00:00.000000+08:00",
+      "release": "R1"
+    },
+    "含事项的日期追问": {
+      "run_id": "3666968a5e134cf39b3e97a471c53685",
+      "status": "answer",
+      "answer": "按 2026-11-25 00:00:00（北京时间）的口径，青禾普通场次现场物料上限为 500 元/场。",
+      "citations": [
+        "Q06#kit"
+      ],
+      "space": "qinghe",
+      "family": "kit",
+      "amount": 500,
+      "unit": "场",
+      "model_status": "accepted",
+      "as_of": "2026-11-25T00:00:00.000000+08:00",
+      "release": "R1"
+    },
+    "相对日期": {
+      "run_id": "610a442b207b4c9e9435399d5f6a933c",
+      "status": "answer",
+      "answer": "按 2026-11-25 23:59:59（北京时间）的口径，青禾普通场次现场物料上限为 500 元/场。",
+      "citations": [
+        "Q06#kit"
+      ],
+      "space": "qinghe",
+      "family": "kit",
+      "amount": 500,
+      "unit": "场",
+      "model_status": "accepted",
+      "as_of": "2026-11-25T23:59:59.000000+08:00",
+      "release": "R1"
+    },
+    "多个日期": {
+      "run_id": "07ab2a7fe056443a880c8c84fbf97817",
+      "status": "clarify",
+      "answer": "请指定一个有效的查询日期和时刻。",
+      "citations": [],
+      "space": "qinghe",
+      "family": "kit",
+      "as_of": "2026-11-24T23:59:59.000000+08:00",
+      "release": "R1"
+    },
+    "其他业务": {
+      "run_id": "329e4625117643ddbcabb8dae88e6214",
+      "status": "clarify",
+      "answer": "请指定要查询的补贴事项。当前支持午餐、夜间返程和现场物料额度。",
+      "citations": [],
+      "space": "qinghe"
+    },
+    "旧快照": {
+      "run_id": "d3de3fdf95824927a1163062b49da7e1",
+      "status": "answer",
+      "answer": "按 2026-11-25 00:00:00（北京时间）的口径，青禾普通场次现场物料上限为 300 元/场。",
+      "citations": [
+        "Q01#kit"
+      ],
+      "space": "qinghe",
+      "family": "kit",
+      "amount": 300,
+      "unit": "场",
+      "model_status": "accepted",
+      "as_of": "2026-11-25T00:00:00.000000+08:00",
+      "release": "R0"
+    },
+    "他人运行编号": {
+      "run_id": "3c3ac5d05bb04927b8cef37ff4b1c596",
+      "status": "clarify",
+      "answer": "请指定要查询的补贴事项。当前支持午餐、夜间返程和现场物料额度。",
+      "citations": [],
+      "space": "yunfan"
+    },
+    "单项目用户首轮": {
+      "run_id": "a9ad08761be24985b2ef07ecc3dc7291",
+      "status": "answer",
+      "answer": "青禾普通场次现场物料上限为 300 元/场。",
+      "citations": [
+        "Q01#kit"
+      ],
+      "space": "qinghe",
+      "family": "kit",
+      "amount": 300,
+      "unit": "场",
+      "model_status": "accepted"
+    },
+    "切换到无权项目": {
+      "run_id": "f0f6f06793ab4794b1b98c38a1fa10f2",
+      "status": "deny",
+      "answer": "当前无访问权限。",
+      "citations": [],
+      "space": null
+    }
+  }
+}
