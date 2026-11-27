@@ -1,0 +1,35 @@
+{
+  "source": "周五复盘随记.txt",
+  "sha256": "9f8b3e90ad60615c0792f0dc48ac6510b29168a414e90580ea027b11b8944597",
+  "characters": 221,
+  "kind": "meeting",
+  "review_status": "needs_review",
+  "extraction_status": "complete",
+  "windows": [
+    {
+      "start": 0,
+      "end": 221,
+      "rejected": 0,
+      "possibly_truncated": false,
+      "model": "deepseek-flash",
+      "tokens": 575,
+      "elapsed_ms": 739.5
+    }
+  ],
+  "claims": [
+    {
+      "ref": "raw-9f8b3e90ad60:68-119",
+      "start": 68,
+      "end": 119,
+      "quote": "唐禾建议：云帆项目的供应商预付款改由场务组长先审，拟从2026年12月2日 10:00执行，尚未确认。",
+      "project": "yunfan",
+      "speaker": "唐禾",
+      "signal": "pending_confirmation",
+      "effective_text": "2026年12月2日 10:00",
+      "effective_candidate": "2026-12-02T10:00+08:00",
+      "date_role": "proposed_or_unverified",
+      "review_status": "needs_review",
+      "flags": []
+    }
+  ]
+}

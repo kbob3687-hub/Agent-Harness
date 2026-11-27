@@ -1,0 +1,26 @@
+[
+  {
+    "source": "巡展工作台产品说明.md",
+    "sha256": "44c3eb698ec76a11ce4719080c286ce411751c9a9b6c9363cf535dc0b173293f",
+    "artifact": "001-44c3eb698ec7.json",
+    "claims": 6,
+    "extraction_status": "partial",
+    "review_status": "needs_review"
+  },
+  {
+    "source": "周五复盘随记.txt",
+    "sha256": "9f8b3e90ad60615c0792f0dc48ac6510b29168a414e90580ea027b11b8944597",
+    "artifact": "002-9f8b3e90ad60.json",
+    "claims": 1,
+    "extraction_status": "complete",
+    "review_status": "needs_review"
+  },
+  {
+    "source": "撤场群聊摘录.txt",
+    "sha256": "97973c534ff95c53d042c269be836b9d171f102470d2df1ed8e382ebd0c643e1",
+    "artifact": "003-97973c534ff9.json",
+    "claims": 2,
+    "extraction_status": "complete",
+    "review_status": "needs_review"
+  }
+]

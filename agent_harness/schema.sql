@@ -36,3 +36,11 @@ CREATE TABLE IF NOT EXISTS runs(
 CREATE TABLE IF NOT EXISTS feedback(
   id INTEGER PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs, ticket INTEGER NOT NULL REFERENCES tickets
 );
+CREATE TABLE IF NOT EXISTS raw_candidates(
+  id INTEGER PRIMARY KEY, space TEXT NOT NULL, source TEXT NOT NULL, digest TEXT NOT NULL,
+  start_offset INTEGER NOT NULL, end_offset INTEGER NOT NULL, quote TEXT NOT NULL,
+  extraction TEXT NOT NULL, imported_by TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'pending', revision INTEGER NOT NULL DEFAULT 0,
+  approval TEXT, approved_by TEXT, published_ref TEXT REFERENCES chunks(ref),
+  UNIQUE(space,digest,start_offset,end_offset)
+);

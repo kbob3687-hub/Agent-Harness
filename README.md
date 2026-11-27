@@ -71,12 +71,15 @@ agent-harness/
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-python -m pip install -r requirements.txt
+python -m pip install -r requirements-hybrid.txt
+$env:DEEPSEEK_API_KEY = "你的个人 API Key"
 python -m agent_harness ingest
 python -m agent_harness ask --actor dual --workspace qinghe --as-of 2026-11-22T10:00:00+08:00 "青禾收场后两个人打一辆车，最高报多少？"
 ```
 
 `ingest` 和日常问答默认使用根目录 `local.sqlite3`。可在子命令前加 `--db <路径>` 使用指定数据库。`--actor`、`--workspace` 是本地仿真身份，不构成生产认证。`--as-of` 必须显式指定带时区的业务时间；可用 `--release` 固定知识快照。接入清单和仿真材料位于 `补贴审批仿真包/`。
+
+默认问答使用 `auto`。需离线演示时，可显式加 `--mode template`。
 
 ### 调用模型
 
@@ -123,13 +126,23 @@ python -m agent_harness ask --mode harness --actor dual --workspace qinghe --as-
 python -m evaluation.verify_hybrid --prompt-key --compare-bm25 --output runs/hybrid-replay
 ```
 
-`--mode hybrid` 和 `--mode harness` 等效。首次运行下载固定版本的中文 BGE ONNX 权重，向量在本机计算。默认 `template` 继续提供无模型的闭环演示。开发评测中的 `scoped_bm25` 与混合路径使用同样的 ACL、项目、时点和生成校验，用于测量向量检索的增量。[BGE ONNX 模型](https://huggingface.co/Xenova/bge-small-zh-v1.5)
+`--mode hybrid` 和 `--mode harness` 等效。首次运行下载固定版本的中文 BGE ONNX 权重，向量在本机计算。开发评测中的 `scoped_bm25` 与混合路径使用同样的 ACL、项目、时点和生成校验，用于测量向量检索的增量。[BGE ONNX 模型](https://huggingface.co/Xenova/bge-small-zh-v1.5)
 
 模型根据当前候选选择事项与原文片段。Python 核对候选引用、逐字引文和金额，并保留可执行规则与非正式线索的区分。问句省略事项时只继承上一轮用户问题，再按当前项目、时点和快照取证。现有数据的生效区间来自正式条款格式及签发元数据。新增文档格式需要核对接入时抽取的开始、结束和替代关系。测试报告分别列出覆盖、范围过滤和指定治理回归的结果。
 
 开发复测中，限域 BM25 和混合检索的答复覆盖均为 14/14，候选与送模范围治理均为 14/14，混合检索的重点回归为 16/16。[混合检索开发复测与 trace](runs/hybrid-dev-05/开发复测.md)
 
 北辰、鹭洲新 20 题盲测中，两个 Harness 的答复覆盖均为 17/17、共同治理均为 48/48。普通 RAG 分别为 13/17 和 24/48。两种 Harness 在这批题的通过数与召回持平。[新题盲测报告](runs/blind-eval-01/盲测报告.md)
+
+### 自动选择快慢路径
+
+`auto` 先按权限、项目、时点和快照限定范围，再用 BM25 + BGE 混搜并请求一次模型。正式条款、引用和金额校验通过，且引用中没有转引或待确认线索时直接作答。首轮缺证、引用指向其他文件、需要补证或出现规则冲突时，进入 `tool_agent`，最多执行三次工具调用。现有权限拦截在检索之前执行。trace 中的 `auto_route` 记录路径和触发原因。首轮耗时受本地检索、模型启动及网络影响。
+
+```powershell
+python -m evaluation.verify_tool_agent --mode auto --output runs/auto-replay --prompt-key
+```
+
+复测通过 6/6 道开发题和 16/16 步治理回归，快路径的耗时中位数为 0.80 秒。 [快慢路由复测](runs/auto-dev-02/快慢路由复测.md)
 
 ### 多步工具实验
 
@@ -142,6 +155,29 @@ python -m evaluation.verify_tool_agent --output runs/tool-agent-replay --prompt-
 ```
 
 对照脚本从盲测冻结目录加载限域 BM25，使用新编的追证题和已揭盲的权限、冲突、续答、发布、电子回执回归。6 道开发题从冻结基线的 1/6 提升到 6/6。重点回归 16/16，回执 8/8。[多步工具实验报告](runs/tool-agent-03/实验报告.md)
+
+## 从原始文本生成待复核候选
+
+`ingest-raw` 接受无标签 UTF-8 TXT 和 Markdown，使用 DeepSeek 查找项目、签发或提议信号、发言人和生效时间。结果保留原文摘录、字符位置和文件哈希，缺少明确依据的字段留空，拟生效时间单独标记。命令在指定目录生成待复核 JSON，再由下方的审核发布流程进入正式快照。 [长文、纪要和群聊验证](runs/raw-ingest-dev-02/验证报告.md)
+
+```powershell
+python -m agent_harness ingest-raw evaluation/fixtures/raw-ingest/巡展工作台产品说明.md evaluation/fixtures/raw-ingest/周五复盘随记.txt evaluation/fixtures/raw-ingest/撤场群聊摘录.txt --output runs/raw-ingest-replay --prompt-key
+```
+
+### 审核与发布
+
+`review-import` 用原文复核抽取 JSON 的哈希、摘录和字符位置，导入指定且有读权的项目。 `review-list` 输出待复核、已审核和已发布的候选。审批只能由对应项目 Owner 操作，可填写正式正文、事项、生效时点和金额单位。若同事项只有一条有效旧规则，程序会记录替代关系，若有多条则要求指定 `--replaces`。发布要求当前审核版本，事务内更新快照、索引和候选终态。
+
+```powershell
+python -m agent_harness ingest
+$draft = python -m agent_harness review-import --actor dual --workspace qinghe --source evaluation/fixtures/raw-ingest/巡展工作台产品说明.md --artifact runs/raw-ingest-dev-02/001-44c3eb698ec7.json | ConvertFrom-Json
+python -m agent_harness review-list --actor q_owner --workspace qinghe
+$approval = python -m agent_harness review-approve --actor q_owner --candidate $draft.candidates[0] --family kit --effective-from 2026-11-29T09:30:00+08:00 --amount 360 --unit 场 | ConvertFrom-Json
+python -m agent_harness review-publish --actor q_owner --candidate $approval.candidate --revision $approval.revision
+python -m agent_harness ask --actor dual --workspace qinghe --as-of 2026-11-29T09:30:00+08:00 "青禾普通场次的现场物料采购按现行规则每场上限多少？"
+```
+
+默认 `auto` 答复的 `sources` 提供原文件名、SHA-256、原文和从零开始的字符区间 `[start,end)`。原始提议和 Owner 修订的正式规则分别保存，修订后的正式正文可能与原文摘录不同。要一键验证完整流程和 16 步治理回归，可运行 `python -m evaluation.verify_raw_publish --output runs/raw-publish-replay --prompt-key`。 [审核发布复测](runs/raw-publish-dev-02/审核发布复测.md)
 
 ## 已完成的最小闭环
 

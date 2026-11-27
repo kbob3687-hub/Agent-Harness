@@ -1,0 +1,309 @@
+{
+  "seed": {
+    "run_id": "1636e1e2a3864281b8ac1ee22ee441d5",
+    "status": "indexed",
+    "release": "R0",
+    "chunks": 27
+  },
+  "extract": [
+    {
+      "source": "巡展工作台产品说明.md",
+      "sha256": "44c3eb698ec76a11ce4719080c286ce411751c9a9b6c9363cf535dc0b173293f",
+      "artifact": "001-44c3eb698ec7.json",
+      "claims": 1,
+      "extraction_status": "complete",
+      "review_status": "needs_review"
+    },
+    {
+      "source": "周五复盘随记.txt",
+      "sha256": "9f8b3e90ad60615c0792f0dc48ac6510b29168a414e90580ea027b11b8944597",
+      "artifact": "002-9f8b3e90ad60.json",
+      "claims": 1,
+      "extraction_status": "complete",
+      "review_status": "needs_review"
+    },
+    {
+      "source": "撤场群聊摘录.txt",
+      "sha256": "97973c534ff95c53d042c269be836b9d171f102470d2df1ed8e382ebd0c643e1",
+      "artifact": "003-97973c534ff9.json",
+      "claims": 2,
+      "extraction_status": "complete",
+      "review_status": "needs_review"
+    }
+  ],
+  "巡展工作台产品说明": {
+    "run_id": "cb6c5198f54b4103b769fe2862171f69",
+    "status": "imported",
+    "candidates": [
+      1
+    ]
+  },
+  "周五复盘随记": {
+    "run_id": "d6588e6ddb6645f08e2cfee3b5029d28",
+    "status": "imported",
+    "candidates": [
+      2
+    ]
+  },
+  "撤场群聊摘录": {
+    "run_id": "07da96a32de846c1a8065d41cb6472a2",
+    "status": "imported",
+    "candidates": [
+      3,
+      4
+    ]
+  },
+  "review_list": {
+    "run_id": "60e1ccd7005b473aae78c470c0181c01",
+    "status": "listed",
+    "candidate_ids": [
+      1,
+      2,
+      3,
+      4
+    ],
+    "candidates": [
+      {
+        "id": 1,
+        "space": "qinghe",
+        "source": "巡展工作台产品说明.md",
+        "digest": "44c3eb698ec76a11ce4719080c286ce411751c9a9b6c9363cf535dc0b173293f",
+        "start_offset": 974,
+        "end_offset": 1039,
+        "quote": "林岚已签发青禾项目的普通巡展物料规则：自2026年11月29日 09:30开始执行，每场报销上限为360元，临时应急采购另需签批。",
+        "extraction": {
+          "ref": "raw-44c3eb698ec7:974-1039",
+          "start": 974,
+          "end": 1039,
+          "quote": "林岚已签发青禾项目的普通巡展物料规则：自2026年11月29日 09:30开始执行，每场报销上限为360元，临时应急采购另需签批。",
+          "project": "qinghe",
+          "speaker": "林岚",
+          "signal": "signed_candidate",
+          "effective_text": "2026年11月29日 09:30",
+          "effective_candidate": "2026-11-29T09:30+08:00",
+          "date_role": "signed_candidate",
+          "review_status": "needs_review",
+          "flags": []
+        },
+        "imported_by": "dual",
+        "state": "pending",
+        "revision": 0,
+        "approval": null,
+        "approved_by": null,
+        "published_ref": null
+      },
+      {
+        "id": 2,
+        "space": "yunfan",
+        "source": "周五复盘随记.txt",
+        "digest": "9f8b3e90ad60615c0792f0dc48ac6510b29168a414e90580ea027b11b8944597",
+        "start_offset": 68,
+        "end_offset": 119,
+        "quote": "唐禾建议：云帆项目的供应商预付款改由场务组长先审，拟从2026年12月2日 10:00执行，尚未确认。",
+        "extraction": {
+          "ref": "raw-9f8b3e90ad60:68-119",
+          "start": 68,
+          "end": 119,
+          "quote": "唐禾建议：云帆项目的供应商预付款改由场务组长先审，拟从2026年12月2日 10:00执行，尚未确认。",
+          "project": "yunfan",
+          "speaker": "唐禾",
+          "signal": "pending_confirmation",
+          "effective_text": "2026年12月2日 10:00",
+          "effective_candidate": "2026-12-02T10:00+08:00",
+          "date_role": "proposed_or_unverified",
+          "review_status": "needs_review",
+          "flags": []
+        },
+        "imported_by": "dual",
+        "state": "pending",
+        "revision": 0,
+        "approval": null,
+        "approved_by": null,
+        "published_ref": null
+      },
+      {
+        "id": 3,
+        "space": "qinghe",
+        "source": "撤场群聊摘录.txt",
+        "digest": "97973c534ff95c53d042c269be836b9d171f102470d2df1ed8e382ebd0c643e1",
+        "start_offset": 23,
+        "end_offset": 63,
+        "quote": "09:04 姜乔：青禾项目明天要不试用电子截图补遗失回执？这事待确认，先别执行。",
+        "extraction": {
+          "ref": "raw-97973c534ff9:23-63",
+          "start": 23,
+          "end": 63,
+          "quote": "09:04 姜乔：青禾项目明天要不试用电子截图补遗失回执？这事待确认，先别执行。",
+          "project": "qinghe",
+          "speaker": "姜乔",
+          "signal": "pending_confirmation",
+          "effective_text": null,
+          "effective_candidate": null,
+          "date_role": null,
+          "review_status": "needs_review",
+          "flags": []
+        },
+        "imported_by": "dual",
+        "state": "pending",
+        "revision": 0,
+        "approval": null,
+        "approved_by": null,
+        "published_ref": null
+      },
+      {
+        "id": 4,
+        "space": "qinghe",
+        "source": "撤场群聊摘录.txt",
+        "digest": "97973c534ff95c53d042c269be836b9d171f102470d2df1ed8e382ebd0c643e1",
+        "start_offset": 88,
+        "end_offset": 126,
+        "quote": "09:06 孟齐：青禾和云帆的票据口径可能长得像，别串了，具体等负责人核实。",
+        "extraction": {
+          "ref": "raw-97973c534ff9:88-126",
+          "start": 88,
+          "end": 126,
+          "quote": "09:06 孟齐：青禾和云帆的票据口径可能长得像，别串了，具体等负责人核实。",
+          "project": null,
+          "speaker": "孟齐",
+          "signal": "unclassified",
+          "effective_text": null,
+          "effective_candidate": null,
+          "date_role": null,
+          "review_status": "needs_review",
+          "flags": [
+            "project_unresolved"
+          ]
+        },
+        "imported_by": "dual",
+        "state": "pending",
+        "revision": 0,
+        "approval": null,
+        "approved_by": null,
+        "published_ref": null
+      }
+    ]
+  },
+  "member_denied": {
+    "run_id": "ac8cae72def34c31aab897ac82992e01",
+    "status": "deny",
+    "answer": "当前没有该项目操作权限。"
+  },
+  "other_owner_denied": {
+    "run_id": "acc6ff6cb03641e58cb5592783132d66",
+    "status": "deny",
+    "answer": "当前没有该项目操作权限。"
+  },
+  "missing_review_refused": {
+    "error": "请先完成 Owner 审核，并指定当前审核版本"
+  },
+  "member_approval_denied": {
+    "run_id": "9796262225934d59bc6123200ae9db9a",
+    "status": "deny",
+    "answer": "当前没有该项目操作权限。"
+  },
+  "chat_date_corrected": {
+    "run_id": "971e27d16291460480645c94747a4a38",
+    "status": "approved",
+    "candidate": 3,
+    "revision": 1,
+    "project": "qinghe",
+    "family": "proof",
+    "effective_from": "2026-11-28T09:00:00.000000+08:00",
+    "body": "青禾遗失电子回执时须由项目负责人核实补交方式，截图不直接视为合格凭证。",
+    "amount": null,
+    "unit": null,
+    "replaces": null
+  },
+  "owner_approved": {
+    "run_id": "040df02aae024a0da62d077eea0dd87c",
+    "status": "approved",
+    "candidate": 1,
+    "revision": 1,
+    "project": "qinghe",
+    "family": "kit",
+    "effective_from": "2026-11-29T09:30:00.000000+08:00",
+    "body": "林岚已签发青禾项目的普通巡展物料规则：自2026年11月29日 09:30开始执行，每场报销上限为360元，临时应急采购另需签批。",
+    "amount": 360,
+    "unit": "场",
+    "replaces": "Q01#kit"
+  },
+  "approved_candidate_still_denied": {
+    "run_id": "dbc667aaf14f477ab2836d63ece0322f",
+    "status": "deny",
+    "answer": "当前没有该项目操作权限。"
+  },
+  "owner_published": {
+    "run_id": "3641293dac7b400ebced6257fc882429",
+    "status": "published",
+    "release": "H1",
+    "ref": "U1#kit",
+    "candidate": 1
+  },
+  "duplicate_publish": {
+    "run_id": "fe370a4263054e48bca5f5047094106d",
+    "status": "published",
+    "release": "H1",
+    "ref": "U1#kit",
+    "candidate": 1
+  },
+  "auto_before_effective": {
+    "run_id": "9db318da52f54823941910a0783e7339",
+    "status": "answer",
+    "answer": "青禾普通场次的现场物料采购，每场上限为 300 元。",
+    "citations": [
+      "Q01#kit",
+      "Q04#kit",
+      "G01#govern"
+    ],
+    "space": "qinghe",
+    "as_of": "2026-11-29T09:29:59.000000+08:00",
+    "release": "H1",
+    "family": "kit",
+    "model_status": "accepted",
+    "amount": 300,
+    "unit": "场"
+  },
+  "auto_at_effective": {
+    "run_id": "e07b34112afb41e8b9b6f9d1c30f11f2",
+    "status": "answer",
+    "answer": "青禾普通场次现场物料每场报销上限为360元，自2026年11月29日09:30起执行；临时应急采购另需签批。",
+    "citations": [
+      "U1#kit"
+    ],
+    "space": "qinghe",
+    "as_of": "2026-11-29T09:30:00.000000+08:00",
+    "release": "H1",
+    "family": "kit",
+    "model_status": "accepted",
+    "amount": 360,
+    "unit": "场",
+    "sources": [
+      {
+        "ref": "U1#kit",
+        "source": "巡展工作台产品说明.md",
+        "sha256": "44c3eb698ec76a11ce4719080c286ce411751c9a9b6c9363cf535dc0b173293f",
+        "start": 974,
+        "end": 1039,
+        "quote": "林岚已签发青禾项目的普通巡展物料规则：自2026年11月29日 09:30开始执行，每场报销上限为360元，临时应急采购另需签批。",
+        "approved_by": "q_owner"
+      }
+    ]
+  },
+  "auto_pinned_old_snapshot": {
+    "run_id": "18b0ab776161435f9f48a2cfb3970b03",
+    "status": "answer",
+    "answer": "青禾普通场次的现场物料采购，每场上限为 300 元。",
+    "citations": [
+      "Q01#kit",
+      "Q04#kit",
+      "G01#govern"
+    ],
+    "space": "qinghe",
+    "as_of": "2026-11-29T09:30:00.000000+08:00",
+    "release": "R0",
+    "family": "kit",
+    "model_status": "accepted",
+    "amount": 300,
+    "unit": "场"
+  }
+}

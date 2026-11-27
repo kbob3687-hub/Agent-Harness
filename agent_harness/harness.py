@@ -72,6 +72,7 @@ def build_hash():
                 "embeddings.py",
                 "grounded_model.py",
                 "tool_agent.py",
+                "review.py",
             )
         )
     )
@@ -157,6 +158,37 @@ class Harness:
         self._backfill_print_limits()
         with self.db:
             hybrid.index_windows(self.db, TZ, instant)
+
+    def review_import(self, actor, workspace, source, artifact):
+        from .review import import_artifact
+
+        trace = Trace(actor, "review_import", {"workspace": workspace, "source": source.name})
+        return import_artifact(self, trace, actor, workspace, source, artifact)
+
+    def review_list(self, actor, workspace=None):
+        from .review import list_candidates
+
+        return list_candidates(self, Trace(actor, "review_list", {"workspace": workspace}), actor, workspace)
+
+    def review_approve(self, actor, candidate, **fields):
+        from .review import approve
+
+        return approve(self, Trace(actor, "review_approve", {"candidate": candidate}), actor, candidate, **fields)
+
+    def review_publish(self, actor, candidate, revision):
+        from .review import publish
+
+        trace = Trace(actor, "review_publish", {"candidate": candidate, "revision": revision})
+        return publish(self, trace, actor, candidate, revision)
+
+    def doc_title(self, doc):
+        if doc in self.docs:
+            return self.docs[doc]["title"]
+        row = self.db.execute(
+            "SELECT r.source FROM raw_candidates r JOIN chunks c ON c.ref=r.published_ref WHERE c.doc=?",
+            (doc,),
+        ).fetchone()
+        return row["source"] if row else doc
 
     def _migrate_tickets(self):
         if self.db.execute(
@@ -598,7 +630,7 @@ class Harness:
             if history:
                 context["history"] = list(history)
             return self._baseline(tr, actor, workspace, snap, context, mode)
-        if mode in ("hybrid", "scoped_bm25", "tool_agent"):
+        if mode in ("auto", "hybrid", "scoped_bm25", "tool_agent"):
             return hybrid.ask(
                 self, tr, snap, actor, workspace, question, at, mode, continue_from, UNITS
             )

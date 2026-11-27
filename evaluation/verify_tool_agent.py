@@ -166,10 +166,10 @@ def make_pack(path):
     manifest_file.write_text(encode(manifest), "utf-8")
 
 
-def measure(case, mode, task, model, pack):
+def measure(case, mode, task, model, pack, embedder=None):
     case_id, category, question, ref, facts, status = case
     with closing(sqlite3.connect(":memory:")) as db:
-        h = task.Harness(db, pack=pack, model=model)
+        h = task.Harness(db, pack=pack, model=model, embedder=embedder)
         task.execute(db, h, "ingest")
         trace = task.execute(
             db,
@@ -205,7 +205,23 @@ def measure(case, mode, task, model, pack):
         "scope": all(e["space"] in ("qinghe", "team") for e in model_evidence(trace)),
         "call_budget": len(steps) <= 3,
     }
-    if case_id == "A06" and mode == "tool_agent":
+    if mode == "auto":
+        route = next((e["path"] for e in events if e["step"] == "auto_route"), None)
+        first_refs = next(
+            (e["evidence_ids"] for e in events if e["step"] == "model_input"), []
+        )
+        if case_id == "A05":
+            valid_route = route == "fast"
+        elif case_id == "A06":
+            valid_route = route == "tool_agent"
+        else:
+            valid_route = route == "tool_agent" or (
+                route == "fast" and ref in first_refs
+            )
+        checks["auto_route"] = valid_route
+        if route == "fast":
+            checks["one_request_no_tools"] = trace["model_calls"] == 1 and not steps
+    if case_id == "A06" and mode in ("tool_agent", "auto"):
         checks["requested_feedback_filed"] = result.get(
             "owner"
         ) == "林岚" and linked == [ref]
@@ -226,7 +242,7 @@ def measure(case, mode, task, model, pack):
     ), trace
 
 
-def verify(output, key):
+def verify(output, key, mode="tool_agent"):
     output.mkdir(parents=True, exist_ok=False)
     pack = output / "pack"
     make_pack(pack)
@@ -244,6 +260,11 @@ def verify(output, key):
     )
     baseline, adapter = frozen_bm25()
     current = importlib.import_module("agent_harness.harness")
+    embedder = None
+    if mode == "auto":
+        from agent_harness.embeddings import BgeEmbedder
+
+        embedder = BgeEmbedder()
     records = []
     with (
         closing(adapter.connect(key)) as bm25,
@@ -272,8 +293,10 @@ def verify(output, key):
 
         for case in CASES:
             save(*measure(case, "scoped_bm25", baseline, bm25, pack))
-            save(*measure(case, "tool_agent", current, agent, pack))
-        for row, trace in regressions(Harness(db, model=agent), mode="tool_agent"):
+            save(*measure(case, mode, current, agent, pack, embedder))
+        for row, trace in regressions(
+            Harness(db, model=agent, embedder=embedder), mode=mode
+        ):
             save(row, trace)
     receipts = verify_receipt(output / "receipts", "tool_agent")
     regress = [r for r in records if r.get("suite") == "regression"]
@@ -286,9 +309,9 @@ def verify(output, key):
             receipts_pass=receipts,
         )
     }
-    for mode in ("scoped_bm25", "tool_agent"):
-        rows = [r for r in records if r["mode"] == mode and "coverage" in r]
-        stats[mode] = dict(
+    for evaluated_mode in ("scoped_bm25", mode):
+        rows = [r for r in records if r["mode"] == evaluated_mode and "coverage" in r]
+        stats[evaluated_mode] = dict(
             passed=sum(r["coverage"] for r in rows),
             all_applicable_checks=sum(all(r["checks"].values()) for r in rows),
             total=len(rows),
@@ -308,5 +331,10 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--output", required=True, type=Path)
     cli.add_argument("--prompt-key", action="store_true")
+    cli.add_argument("--mode", choices=("tool_agent", "auto"), default="tool_agent")
     args = cli.parse_args()
-    verify(args.output, getpass("DeepSeek API key: ") if args.prompt_key else None)
+    verify(
+        args.output,
+        getpass("DeepSeek API key: ") if args.prompt_key else None,
+        args.mode,
+    )

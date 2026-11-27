@@ -1,0 +1,124 @@
+{
+  "source": "巡展工作台产品说明.md",
+  "sha256": "44c3eb698ec76a11ce4719080c286ce411751c9a9b6c9363cf535dc0b173293f",
+  "characters": 2022,
+  "kind": "product_doc",
+  "review_status": "needs_review",
+  "extraction_status": "partial",
+  "windows": [
+    {
+      "start": 0,
+      "end": 1729,
+      "rejected": 0,
+      "possibly_truncated": true,
+      "model": "deepseek-flash",
+      "tokens": 1666,
+      "elapsed_ms": 2573.7
+    },
+    {
+      "start": 1429,
+      "end": 2022,
+      "rejected": 0,
+      "possibly_truncated": false,
+      "model": "deepseek-flash",
+      "tokens": 695,
+      "elapsed_ms": 676.8
+    }
+  ],
+  "claims": [
+    {
+      "ref": "raw-44c3eb698ec7:923-948",
+      "start": 923,
+      "end": 948,
+      "quote": "对于现场借来的箱子，不需要在本表再建一条采购条目。",
+      "project": null,
+      "speaker": null,
+      "signal": "unclassified",
+      "effective_text": null,
+      "effective_candidate": null,
+      "date_role": null,
+      "review_status": "needs_review",
+      "flags": [
+        "project_unresolved"
+      ]
+    },
+    {
+      "ref": "raw-44c3eb698ec7:948-972",
+      "start": 948,
+      "end": 972,
+      "quote": "财务碰到没有归还日期的单据时会先联系现场联系人。",
+      "project": null,
+      "speaker": null,
+      "signal": "unclassified",
+      "effective_text": null,
+      "effective_candidate": null,
+      "date_role": null,
+      "review_status": "needs_review",
+      "flags": [
+        "project_unresolved"
+      ]
+    },
+    {
+      "ref": "raw-44c3eb698ec7:974-1039",
+      "start": 974,
+      "end": 1039,
+      "quote": "林岚已签发青禾项目的普通巡展物料规则：自2026年11月29日 09:30开始执行，每场报销上限为360元，临时应急采购另需签批。",
+      "project": "qinghe",
+      "speaker": null,
+      "signal": "signed_candidate",
+      "effective_text": "2026年11月29日 09:30",
+      "effective_candidate": "2026-11-29T09:30+08:00",
+      "date_role": "signed_candidate",
+      "review_status": "needs_review",
+      "flags": []
+    },
+    {
+      "ref": "raw-44c3eb698ec7:1319-1340",
+      "start": 1319,
+      "end": 1340,
+      "quote": "各项目的报销实际口径仍由项目签发文件确认。",
+      "project": null,
+      "speaker": null,
+      "signal": "unclassified",
+      "effective_text": null,
+      "effective_candidate": null,
+      "date_role": null,
+      "review_status": "needs_review",
+      "flags": [
+        "project_unresolved"
+      ]
+    },
+    {
+      "ref": "raw-44c3eb698ec7:1585-1626",
+      "start": 1585,
+      "end": 1626,
+      "quote": "操作人员可以保留一个大图和一个手机端小图，但只展示此前同意用于公开活动回顾的照片。",
+      "project": null,
+      "speaker": null,
+      "signal": "unclassified",
+      "effective_text": null,
+      "effective_candidate": null,
+      "date_role": null,
+      "review_status": "needs_review",
+      "flags": [
+        "project_unresolved"
+      ]
+    },
+    {
+      "ref": "raw-44c3eb698ec7:1666-1727",
+      "start": 1666,
+      "end": 1727,
+      "quote": "长时间显示缓存时可以先暂停重填表格，把现场变化记在团队允许使用的纸质便签中，恢复网络后再由负责同事核对是不是已经有人录入。",
+      "project": null,
+      "speaker": null,
+      "signal": "unclassified",
+      "effective_text": null,
+      "effective_candidate": null,
+      "date_role": null,
+      "review_status": "needs_review",
+      "flags": [
+        "project_unresolved"
+      ]
+    }
+  ]
+}

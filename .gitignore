@@ -53,3 +53,9 @@ __pycache__/
 !/runs/tool-agent-01/
 !/runs/tool-agent-02/
 !/runs/tool-agent-03/
+!/runs/auto-dev-01/
+!/runs/auto-dev-02/
+!/runs/raw-ingest-dev-01/
+!/runs/raw-ingest-dev-02/
+!/runs/raw-publish-dev-01/
+!/runs/raw-publish-dev-02/

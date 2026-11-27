@@ -1,0 +1,44 @@
+{
+  "source": "巡展工作台产品说明.md",
+  "sha256": "44c3eb698ec76a11ce4719080c286ce411751c9a9b6c9363cf535dc0b173293f",
+  "characters": 2022,
+  "kind": "unknown",
+  "review_status": "needs_review",
+  "extraction_status": "complete",
+  "windows": [
+    {
+      "start": 0,
+      "end": 1729,
+      "rejected": 0,
+      "possibly_truncated": false,
+      "model": "deepseek-flash",
+      "tokens": 1507,
+      "elapsed_ms": 4278.2
+    },
+    {
+      "start": 1429,
+      "end": 2022,
+      "rejected": 0,
+      "possibly_truncated": false,
+      "model": "deepseek-flash",
+      "tokens": 721,
+      "elapsed_ms": 465.9
+    }
+  ],
+  "claims": [
+    {
+      "ref": "raw-44c3eb698ec7:974-1039",
+      "start": 974,
+      "end": 1039,
+      "quote": "林岚已签发青禾项目的普通巡展物料规则：自2026年11月29日 09:30开始执行，每场报销上限为360元，临时应急采购另需签批。",
+      "project": "qinghe",
+      "speaker": "林岚",
+      "signal": "signed_candidate",
+      "effective_text": "2026年11月29日 09:30",
+      "effective_candidate": "2026-11-29T09:30+08:00",
+      "date_role": "signed_candidate",
+      "review_status": "needs_review",
+      "flags": []
+    }
+  ]
+}

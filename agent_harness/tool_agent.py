@@ -4,8 +4,7 @@ import json
 import re
 from time import perf_counter
 
-from .grounded_model import SYSTEM_PROMPT, _decode
-from .model_client import ChatModel
+from .grounded_model import GroundedChatModel, SYSTEM_PROMPT, _decode
 
 
 MAX_TOOLS = 3
@@ -61,7 +60,7 @@ TOOLS = [
 ]
 
 
-class ToolCallingChatModel(ChatModel):
+class ToolCallingChatModel(GroundedChatModel):
     def next_turn(self, trace, messages, evidence_ids, tools_enabled):
         config = {**self.config, "max_tokens": 768}
         if tools_enabled:
@@ -143,7 +142,7 @@ def run(harness, trace, context, found, rows, search, lineage, finish):
         return [
             dict(
                 ref=row["ref"],
-                title=harness.docs[row["doc"]]["title"],
+                title=harness.doc_title(row["doc"]),
                 snippet=row["body"][:96],
                 source_type=row["source_type"],
                 space=row["space"],

@@ -1,0 +1,51 @@
+{
+  "source": "撤场群聊摘录.txt",
+  "sha256": "97973c534ff95c53d042c269be836b9d171f102470d2df1ed8e382ebd0c643e1",
+  "characters": 165,
+  "kind": "chat",
+  "review_status": "needs_review",
+  "extraction_status": "complete",
+  "windows": [
+    {
+      "start": 0,
+      "end": 165,
+      "rejected": 0,
+      "possibly_truncated": false,
+      "model": "deepseek-flash",
+      "tokens": 577,
+      "elapsed_ms": 860.1
+    }
+  ],
+  "claims": [
+    {
+      "ref": "raw-97973c534ff9:23-63",
+      "start": 23,
+      "end": 63,
+      "quote": "09:04 姜乔：青禾项目明天要不试用电子截图补遗失回执？这事待确认，先别执行。",
+      "project": "qinghe",
+      "speaker": "姜乔",
+      "signal": "pending_confirmation",
+      "effective_text": null,
+      "effective_candidate": null,
+      "date_role": null,
+      "review_status": "needs_review",
+      "flags": []
+    },
+    {
+      "ref": "raw-97973c534ff9:88-126",
+      "start": 88,
+      "end": 126,
+      "quote": "09:06 孟齐：青禾和云帆的票据口径可能长得像，别串了，具体等负责人核实。",
+      "project": null,
+      "speaker": "孟齐",
+      "signal": "unclassified",
+      "effective_text": null,
+      "effective_candidate": null,
+      "date_role": null,
+      "review_status": "needs_review",
+      "flags": [
+        "project_unresolved"
+      ]
+    }
+  ]
+}
