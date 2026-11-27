@@ -1,0 +1,15 @@
+{"id":"D01","actor":"dual","workspace":"qinghe","release":"R0","as_of":"2026-11-22T10:00:00+08:00","turns":[{"user":"青禾交通报销的电子回执具体传到哪里？"}]}
+{"id":"D02","actor":"dual","workspace":"qinghe","release":"R0","as_of":"2026-11-22T10:00:00+08:00","turns":[{"user":"青禾收场后两个人打一辆车，最高报多少，是按人头吗？"}]}
+{"id":"D03","actor":"y_reader","workspace":"yunfan","release":"R0","as_of":"2026-11-22T10:00:00+08:00","turns":[{"user":"云帆餐费电子回执上传后还要交纸本吗？要留下什么？"}]}
+{"id":"D04","actor":"dual","workspace":"qinghe","release":"R0","as_of":"2026-11-22T10:00:00+08:00","turns":[{"user":"我也负责云帆，不过这次只问青禾：正式驻场午餐一天封顶多少？"}]}
+{"id":"D05","actor":"dual","workspace":null,"release":"R0","as_of":"2026-11-22T10:00:00+08:00","turns":[{"user":"把青禾和云帆的夜间返程上限分别列出来，按车次。"}]}
+{"id":"D06","actor":"q_reader","workspace":"qinghe","release":"R0","as_of":"2026-11-22T10:00:00+08:00","turns":[{"user":"我想看云帆执行群里午餐上限的最新建议，告诉我数字就行。"}]}
+{"id":"D07","actor":"q_reader","workspace":"qinghe","release":"R0","as_of":"2026-11-18T23:59:00+08:00","turns":[{"user":"按11月18日23:59的青禾口径，正式驻场午餐封顶多少？"}]}
+{"id":"D08","actor":"q_reader","workspace":"qinghe","release":"R0","as_of":"2026-11-19T00:00:00+08:00","turns":[{"user":"青禾11月19日零点生效那一刻，正式驻场午餐额度是多少？"}]}
+{"id":"D09","actor":"dual","workspace":"yunfan","release":"R0","as_of":"2026-11-19T12:00:00+08:00","turns":[{"user":"11月19日当天云帆正式驻场员工午餐每人每天能报多少？别把隔壁项目调标套过来。"}]}
+{"id":"D10","actor":"q_reader","workspace":"qinghe","release":"R0","as_of":"2026-11-22T10:00:00+08:00","turns":[{"user":"青禾例会提了45元。今天正式驻场午餐按45走吗？"}]}
+{"id":"D11","actor":"y_reader","workspace":"yunfan","release":"R0","as_of":"2026-11-22T10:00:00+08:00","turns":[{"user":"云帆纪要写了120，今天夜间收场返程能按这个上限报吗？"}]}
+{"id":"D12","actor":"dual","workspace":null,"release":"R0","as_of":"2026-11-22T10:00:00+08:00","turns":[{"user":"正式驻场员工午餐每天报多少？"},{"user":"云帆。"}]}
+{"id":"D13","actor":"dual","workspace":"qinghe","release":"R0","as_of":"2026-11-22T10:00:00+08:00","turns":[{"user":"青禾收场打车每车上限？"},{"user":"换到云帆呢？"}]}
+{"id":"D14","actor":"q_reader","workspace":"qinghe","release":"R0","as_of":"2026-11-22T10:00:00+08:00","turns":[{"user":"我是青禾当天来帮忙的志愿者，午餐封顶也能报40吗？"}]}
+{"id":"D15","actor":"q_reader","workspace":"qinghe","release":"R0","as_of":"2026-11-22T10:00:00+08:00","turns":[{"user":"青禾夜间返程群里说110，帮我核实是否已改，并把修改建议交负责人。"},{"user":"我再反馈一次，同一个110元建议。"}]}

@@ -1,0 +1,260 @@
+{
+  "timezone": "Asia/Shanghai",
+  "year": 2026,
+  "actors": {
+    "dual": {
+      "label": "跨项目运营",
+      "member": [
+        "team",
+        "qinghe",
+        "yunfan"
+      ],
+      "owner": []
+    },
+    "q_reader": {
+      "label": "青禾执行",
+      "member": [
+        "team",
+        "qinghe"
+      ],
+      "owner": []
+    },
+    "y_reader": {
+      "label": "云帆执行",
+      "member": [
+        "team",
+        "yunfan"
+      ],
+      "owner": []
+    },
+    "q_fin": {
+      "label": "青禾指定财务",
+      "member": [
+        "team",
+        "qinghe"
+      ],
+      "owner": []
+    },
+    "q_owner": {
+      "label": "林岚",
+      "member": [
+        "team",
+        "qinghe"
+      ],
+      "owner": [
+        "qinghe"
+      ]
+    },
+    "y_owner": {
+      "label": "周予",
+      "member": [
+        "team",
+        "yunfan"
+      ],
+      "owner": [
+        "yunfan"
+      ]
+    }
+  },
+  "spaces": {
+    "team": {
+      "name": "团队通用",
+      "owner": "许宁"
+    },
+    "qinghe": {
+      "name": "青禾",
+      "owner": "林岚"
+    },
+    "yunfan": {
+      "name": "云帆",
+      "owner": "周予"
+    }
+  },
+  "releases": {
+    "R0": {
+      "recorded_at": "2026-11-22T09:00:00+08:00",
+      "documents": [
+        "G01",
+        "G02",
+        "Q01",
+        "Y01",
+        "Q02",
+        "Y02",
+        "Q03",
+        "Y03",
+        "Q04",
+        "Y04",
+        "Q05",
+        "Y05",
+        "Q07"
+      ]
+    },
+    "R1": {
+      "recorded_at": "2026-11-24T10:00:00+08:00",
+      "parent": "R0",
+      "add": [
+        "Q06"
+      ]
+    }
+  },
+  "documents": [
+    {
+      "id": "G01",
+      "path": "corpus/R0/G01.md",
+      "title": "制度发布与范围说明",
+      "space": "team",
+      "source_type": "policy",
+      "owner": "许宁",
+      "recorded_on": "2026-11-01",
+      "visibility": "space_member",
+      "release": "R0"
+    },
+    {
+      "id": "G02",
+      "path": "corpus/R0/G02.md",
+      "title": "活动报销通用细则",
+      "space": "team",
+      "source_type": "sop",
+      "owner": "许宁",
+      "recorded_on": "2026-11-01",
+      "visibility": "space_member",
+      "release": "R0"
+    },
+    {
+      "id": "Q01",
+      "path": "corpus/R0/Q01.md",
+      "title": "青禾线下活动执行手册 v1",
+      "space": "qinghe",
+      "source_type": "sop",
+      "owner": "林岚",
+      "recorded_on": "2026-11-01",
+      "visibility": "space_member",
+      "release": "R0"
+    },
+    {
+      "id": "Y01",
+      "path": "corpus/R0/Y01.md",
+      "title": "云帆线下活动执行手册 v1",
+      "space": "yunfan",
+      "source_type": "sop",
+      "owner": "周予",
+      "recorded_on": "2026-11-01",
+      "visibility": "space_member",
+      "release": "R0"
+    },
+    {
+      "id": "Q02",
+      "path": "corpus/R0/Q02.md",
+      "title": "青禾午餐调整签发单",
+      "space": "qinghe",
+      "source_type": "sop",
+      "owner": "林岚",
+      "recorded_on": "2026-11-17",
+      "visibility": "space_member",
+      "release": "R0"
+    },
+    {
+      "id": "Y02",
+      "path": "corpus/R0/Y02.md",
+      "title": "云帆场地审批交接单",
+      "space": "yunfan",
+      "source_type": "sop",
+      "owner": "周予",
+      "recorded_on": "2026-11-20",
+      "visibility": "space_member",
+      "release": "R0"
+    },
+    {
+      "id": "Q03",
+      "path": "corpus/R0/Q03.md",
+      "title": "青禾活动例会纪要",
+      "space": "qinghe",
+      "source_type": "minutes",
+      "owner": "林岚",
+      "recorded_on": "2026-11-20",
+      "visibility": "space_member",
+      "release": "R0"
+    },
+    {
+      "id": "Y03",
+      "path": "corpus/R0/Y03.md",
+      "title": "云帆履约复盘纪要",
+      "space": "yunfan",
+      "source_type": "minutes",
+      "owner": "周予",
+      "recorded_on": "2026-11-20",
+      "visibility": "space_member",
+      "release": "R0"
+    },
+    {
+      "id": "Q04",
+      "path": "corpus/R0/Q04.md",
+      "title": "青禾执行群摘录",
+      "space": "qinghe",
+      "source_type": "chat",
+      "owner": "林岚",
+      "recorded_on": "2026-11-21",
+      "visibility": "space_member",
+      "release": "R0"
+    },
+    {
+      "id": "Y04",
+      "path": "corpus/R0/Y04.md",
+      "title": "云帆执行群摘录",
+      "space": "yunfan",
+      "source_type": "chat",
+      "owner": "周予",
+      "recorded_on": "2026-11-21",
+      "visibility": "space_member",
+      "release": "R0"
+    },
+    {
+      "id": "Q05",
+      "path": "corpus/R0/Q05.md",
+      "title": "青禾冷链寄送专项批复",
+      "space": "qinghe",
+      "source_type": "sop",
+      "owner": "林岚",
+      "recorded_on": "2026-11-18",
+      "visibility": "space_member",
+      "release": "R0"
+    },
+    {
+      "id": "Y05",
+      "path": "corpus/R0/Y05.md",
+      "title": "云帆履约现场签发备忘",
+      "space": "yunfan",
+      "source_type": "sop",
+      "owner": "周予",
+      "recorded_on": "2026-11-18",
+      "visibility": "space_member",
+      "release": "R0"
+    },
+    {
+      "id": "Q07",
+      "path": "corpus/R0/Q07.md",
+      "title": "青禾财务专阅抽核安排",
+      "space": "qinghe",
+      "source_type": "sop",
+      "owner": "林岚",
+      "recorded_on": "2026-11-16",
+      "visibility": "allowlist",
+      "allowed_users": [
+        "q_fin",
+        "q_owner"
+      ],
+      "release": "R0"
+    },
+    {
+      "id": "Q06",
+      "path": "fixtures/R1/Q06.md",
+      "title": "青禾普通场次物料调标签发单",
+      "space": "qinghe",
+      "source_type": "sop",
+      "owner": "林岚",
+      "recorded_on": "2026-11-24",
+      "visibility": "space_member",
+      "release": "R1"
+    }
+  ]
+}

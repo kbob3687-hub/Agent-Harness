@@ -1,0 +1,126 @@
+{
+  "case": "D04",
+  "question": "我也负责云帆，不过这次只问青禾：正式驻场午餐一天封顶多少？",
+  "checks": {
+    "bare_received_no_evidence": true,
+    "rag_received_readable_evidence": true,
+    "baselines_returned": true,
+    "harness_received_only_current_clause": true,
+    "harness_validated_model_result": true
+  },
+  "modes": {
+    "bare": {
+      "run_id": "85ceefd02fb541b2ada8a29f58084a6e",
+      "status": "need_evidence",
+      "answer": "材料中未提供青禾正式驻场午餐封顶额度的可靠依据，无法确认金额。",
+      "citations": [],
+      "amount": null,
+      "unit": null,
+      "model_status": "ok",
+      "evidence_ids_by_call": [
+        []
+      ],
+      "calls": 1,
+      "responses": [
+        {
+          "response_id": "d2cefccd-cdec-44af-a5fb-efce25adc312",
+          "model": "deepseek-flash",
+          "duration_ms": 3353.065,
+          "usage": {
+            "completion_tokens": 44,
+            "prompt_tokens": 229,
+            "total_tokens": 273,
+            "prompt_tokens_details": {
+              "cached_tokens": 0
+            },
+            "prompt_cache_hit_tokens": 0,
+            "prompt_cache_miss_tokens": 229
+          }
+        }
+      ],
+      "errors": []
+    },
+    "rag": {
+      "run_id": "cfd542bf92144dc2b458a73f93aa7d1a",
+      "status": "answer",
+      "answer": "青禾正式驻场员工午餐每人每日上限为 40 元（自 2026-11-19 00:00 起生效，替代原 30 元标准）。",
+      "citations": [
+        "Q02#meal",
+        "Q01#meal"
+      ],
+      "amount": 40,
+      "unit": "人/日",
+      "model_status": "ok",
+      "evidence_ids_by_call": [
+        [
+          "Y01#meal",
+          "Q01#meal",
+          "Q02#meal",
+          "Y04#meal",
+          "Q03#meal",
+          "G01#scope",
+          "Y02#venue",
+          "Y01#kit",
+          "Y01#print",
+          "Y05#print"
+        ]
+      ],
+      "calls": 1,
+      "responses": [
+        {
+          "response_id": "9128cb7c-7b3c-4531-a090-0a91b87e603d",
+          "model": "deepseek-flash",
+          "duration_ms": 717.688,
+          "usage": {
+            "completion_tokens": 76,
+            "prompt_tokens": 985,
+            "total_tokens": 1061,
+            "prompt_tokens_details": {
+              "cached_tokens": 128
+            },
+            "prompt_cache_hit_tokens": 128,
+            "prompt_cache_miss_tokens": 857
+          }
+        }
+      ],
+      "errors": []
+    },
+    "harness": {
+      "run_id": "74e79a5a61ae41f9b596488e56e67d2c",
+      "status": "answer",
+      "answer": "青禾正式驻场员工午餐上限为 40 元/人/日。",
+      "citations": [
+        "Q02#meal"
+      ],
+      "space": "qinghe",
+      "family": "meal",
+      "amount": 40,
+      "unit": "人/日",
+      "model_status": "accepted",
+      "evidence_ids_by_call": [
+        [
+          "Q02#meal"
+        ]
+      ],
+      "calls": 1,
+      "responses": [
+        {
+          "response_id": "bf17d03e-4860-425f-ae73-6ba7c079d394",
+          "model": "deepseek-flash",
+          "duration_ms": 839.681,
+          "usage": {
+            "completion_tokens": 44,
+            "prompt_tokens": 361,
+            "total_tokens": 405,
+            "prompt_tokens_details": {
+              "cached_tokens": 128
+            },
+            "prompt_cache_hit_tokens": 128,
+            "prompt_cache_miss_tokens": 233
+          }
+        }
+      ],
+      "errors": []
+    }
+  }
+}

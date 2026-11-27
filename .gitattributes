@@ -1,0 +1,3 @@
+# Preserve the original bytes used by trace and source hashes across checkouts.
+/runs/** -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+/补贴审批仿真包/** -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
