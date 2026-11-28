@@ -19,6 +19,7 @@ from agent_harness.feishu import (
 )
 from agent_harness.feishu_webhook import PATH, _socket_dispatcher, create_server, verify_callback
 from agent_harness.feishu_bot import enqueue_message, process_message
+from agent_harness.feishu_rules import approve_from_card, send_due_cards, stage_changes
 from agent_harness.harness import Harness, execute, instant
 
 
@@ -211,6 +212,22 @@ class FeishuFlowTests(unittest.TestCase):
         self.assertEqual(feed["documents"][0]["revision"], 2)
         self.assertEqual(feed["pending_events"], 0)
         self.assertIsNone(recent_changes(self.harness, "y_reader", "qinghe"))
+        stage_changes(self.harness)
+        candidate = self.db.execute(
+            "SELECT candidate FROM feishu_rule_reviews WHERE family='kit'"
+        ).fetchone()[0]
+        action = {
+            "schema": "2.0",
+            "header": {"event_id": "approve-card", "event_type": "card.action.trigger",
+                       "app_id": "cli_demo", "create_time": "1795863600000"},
+            "event": {"operator": {"open_id": "ou_lin"}, "action": {"value": {
+                "action": "approve_feishu_rule", "candidate": candidate, "revision": 0,
+            }}},
+        }
+        with patch.dict("os.environ", {"FEISHU_ACTOR_OPEN_IDS": '{"q_owner":"ou_lin"}'}):
+            response = dispatcher.do_without_validation(json.dumps(action).encode())
+        self.assertEqual(response.toast.type, "success")
+        self.assertEqual(response.card.type, "raw")
 
     def test_group_question_uses_authorized_project_and_deduplicates(self):
         payload = {
@@ -238,7 +255,82 @@ class FeishuFlowTests(unittest.TestCase):
             self.assertFalse(process_message(self.db, client))
         self.assertEqual(len(client.cards), 1)
         self.assertIn("300", client.cards[0][1]["elements"][0]["text"]["content"])
-        self.assertIn("Q01#kit", client.cards[0][1]["elements"][1]["elements"][0]["content"])
+        self.assertEqual(client.cards[0][1]["elements"][1]["actions"][0]["url"], URL)
+        self.assertNotIn("Q01#kit", json.dumps(client.cards[0][1], ensure_ascii=False))
+
+    def test_live_rule_review_and_new_topic(self):
+        class Cards:
+            def __init__(self):
+                self.notifications = []
+                self.replies = []
+
+            def send_review_card(self, owner, card, key):
+                self.notifications.append((owner, card, key))
+
+            def reply_card(self, message_id, card):
+                self.replies.append(card)
+
+        cards = Cards()
+        rule = "物料运输的自驾停车费凭电子发票报销，每车上限 15 元。"
+        self.client.edit()
+        self.client.blocks = {"kit": AFTER, "parking": rule}
+        self.assertTrue(enqueue(self.db, event("edit-rules")))
+        self.assertTrue(self.drain())
+        manual = change_for_review(self.harness, "q_owner", 1)
+        manual_id = stage_review(self.harness, "q_owner", manual)["result"]["candidates"][0]
+
+        def group_question(message_id, question):
+            payload = {"event": {"sender": {"sender_type": "user"}, "message": {
+                "message_id": message_id, "chat_id": "oc_test", "chat_type": "group",
+                "message_type": "text", "content": json.dumps({"text": question}),
+            }}}
+            self.assertTrue(enqueue_message(self.db, payload))
+            self.assertTrue(process_message(self.db, cards))
+            return json.dumps(cards.replies[-1], ensure_ascii=False)
+
+        def button(card):
+            return card["elements"][-1]["actions"][0]["value"]
+
+        with patch.dict("os.environ", {
+            "FEISHU_ACTOR_OPEN_IDS": '{"q_owner":"ou_lin","dual":"ou_zhou"}',
+            "FEISHU_GROUP_ID": "oc_test",
+        }):
+            stage_changes(self.harness)
+            stage_changes(self.harness)
+            send_due_cards(self.harness, cards)
+            send_due_cards(self.harness, cards)
+            self.assertEqual(len(cards.notifications), 2)
+            self.assertTrue(all(owner == "ou_lin" for owner, _, _ in cards.notifications))
+            kit = next(button(card) for _, card, _ in cards.notifications
+                       if "360" in card["elements"][0]["text"]["content"])
+            parking = next(button(card) for _, card, _ in cards.notifications
+                           if "停车" in card["elements"][0]["text"]["content"])
+            self.assertEqual(kit["candidate"], manual_id)
+            dual = group_question("om_dual", QUESTION)
+            for text in ("300", "360", "林岚", "待负责人核准", URL):
+                self.assertIn(text, dual)
+            self.assertNotIn("Q01#kit", dual)
+            self.assertIn("没有查到已生效", group_question("om_pending", "停车费怎么报销？"))
+            self.assertIn("15 元", group_question("om_pending_kit", "物料运输的停车费怎么报销？"))
+            self.assertEqual(approve_from_card(self.db, "ou_zhou", kit)["toast"]["type"], "error")
+            self.assertEqual(approve_from_card(self.db, "ou_lin", kit)["toast"]["type"], "success")
+            self.assertEqual(approve_from_card(self.db, "ou_lin", kit)["toast"]["type"], "info")
+            self.assertNotIn("待负责人核准", group_question("om_approved", QUESTION))
+            self.assertIn("360", cards.replies[-1]["elements"][0]["text"]["content"])
+
+            self.client.edit(revision=3)
+            self.client.blocks = {"kit": AFTER, "parking": rule.replace("15", "25")}
+            self.assertTrue(enqueue(self.db, event("edit-parking", at="2026-11-28T15:02:00+08:00")))
+            self.assertTrue(self.drain())
+            stage_changes(self.harness)
+            self.assertEqual(approve_from_card(self.db, "ou_lin", parking)["toast"]["type"], "error")
+            send_due_cards(self.harness, cards)
+            latest = button(cards.notifications[-1][1])
+            self.assertEqual(approve_from_card(self.db, "ou_lin", latest)["toast"]["type"], "success")
+            reply = group_question("om_parking", "物料运输的停车费怎么报销？")
+            self.assertIn("25 元", reply)
+            self.assertIn(URL, reply)
+            self.assertNotIn("#feishurule", reply)
 
     def test_retry_late_events_and_time_and_document_filters(self):
         port, _ = self.start_receiver()

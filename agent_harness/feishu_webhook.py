@@ -12,11 +12,13 @@ from threading import Event, Thread
 
 from .feishu import COMMENT, EDIT, due_in, enqueue, process_next
 from .feishu_bot import MESSAGE_EVENT, due_in as bot_due_in, enqueue_message, process_message
-from .harness import encode
+from .feishu_rules import approve_from_card, send_due_cards, stage_changes
+from .harness import Harness, encode
 
 
 PATH = "/webhooks/feishu"
 MAX_BODY = 256 * 1024
+CARD_ACTION = "card.action.trigger"
 
 
 def _same(actual, expected):
@@ -110,6 +112,14 @@ def create_server(address, database, notify, token, encrypt_key=None, app_id=Non
                 if challenge is not None:
                     self._json(200, challenge)
                     return
+                if payload["header"]["event_type"] == CARD_ACTION:
+                    event = payload["event"]
+                    with closing(connection(database, timeout=0.4)) as db:
+                        response = approve_from_card(
+                            db, event["operator"].get("open_id"), event["action"].get("value")
+                        )
+                    self._json(200, response)
+                    return
                 _persist_event(database, notify, payload)
             except PermissionError:
                 self._json(403, {"error": "invalid_callback_credentials"})
@@ -144,14 +154,17 @@ def _event_worker(database, client):
 
     def work():
         with closing(connection(database)) as db:
+            h = Harness(db)
             while not stop.is_set():
                 notify.clear()
                 try:
                     while not stop.is_set() and process_next(db, client):
                         pass
+                    stage_changes(h)
                     while not stop.is_set() and process_message(db, client):
                         pass
-                    delays = [delay for delay in (due_in(db), bot_due_in(db)) if delay is not None]
+                    delays = [delay for delay in (due_in(db), bot_due_in(db), send_due_cards(h, client))
+                              if delay is not None]
                     delay = min(delays) if delays else None
                 except sqlite3.Error:
                     logging.exception("飞书事件处理失败，将自动重试")
@@ -191,9 +204,19 @@ def _socket_dispatcher(sdk, database, notify, app_id):
                 "event": event.event,
             })
 
+    def card_action(payload):
+        from lark_oapi.event.callback.model.p2_card_action_trigger import P2CardActionTriggerResponse
+
+        if payload.header.app_id != app_id:
+            return P2CardActionTriggerResponse()
+        with closing(connection(database, timeout=0.4)) as db:
+            result = approve_from_card(db, payload.event.operator.open_id, payload.event.action.value)
+        return P2CardActionTriggerResponse(result)
+
     builder = sdk.EventDispatcherHandler.builder("", "")
     for kind in (EDIT, COMMENT, MESSAGE_EVENT):
         builder.register_p2_customized_event(kind, receive)
+    builder.register_p2_card_action_trigger(card_action)
     return builder.build()
 
 

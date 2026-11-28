@@ -8,6 +8,7 @@ import re
 from time import time
 
 from .harness import Harness, TZ, execute
+from .feishu_rules import group_sources, pending_rules
 
 MESSAGE_EVENT = "im.message.receive_v1"
 
@@ -61,14 +62,37 @@ def process_message(db, client):
             mode="template",
         )
         result = trace["result"]
+        sources = group_sources(harness, result.get("citations", []), result.get("space"))
+        answer = re.sub(r"\b[A-Z]+\d+#[a-z]+\b",
+                        lambda match: sources.get(match[0], {}).get("title", "相关条款"),
+                        result["answer"])
+        elements = [{"tag": "div", "text": {"tag": "plain_text", "content": answer}}]
+        if result.get("space") == "qinghe" and result["status"] in ("answer", "clarify", "need_evidence"):
+            drafts = pending_rules(db, "qinghe", result.get("family"), row["question"])
+            for draft in drafts:
+                elements.append({"tag": "div", "text": {"tag": "plain_text", "content":
+                    f'⚠️ 文档已有变更，待负责人核准\n飞书记录的编辑者：{draft["editor"]}\n{draft["text"]}'}})
+                sources[draft["url"]] = {"title": draft["title"], "url": draft["url"]}
+            if drafts and result["status"] == "answer":
+                elements[0]["text"]["content"] = "当前生效\n" + answer
+            elif drafts:
+                elements[0]["text"]["content"] = "没有查到已生效的对应规则。"
+        seen = set()
+        for source in sources.values():
+            key = (source["title"], source["url"])
+            if key in seen:
+                continue
+            seen.add(key)
+            if source["url"]:
+                elements.append({"tag": "action", "actions": [{"tag": "button",
+                    "text": {"tag": "plain_text", "content": source["title"]}, "url": source["url"]}]})
+            else:
+                elements.append({"tag": "note", "elements": [
+                    {"tag": "plain_text", "content": "依据：" + source["title"]}]})
         card = {
             "config": {"wide_screen_mode": True},
             "header": {"template": "blue", "title": {"tag": "plain_text", "content": "青禾规则助手"}},
-            "elements": [
-                {"tag": "div", "text": {"tag": "plain_text", "content": result["answer"]}},
-                {"tag": "note", "elements": [{"tag": "plain_text",
-                 "content": "依据：" + ("、".join(result.get("citations", [])) or "暂无可用依据")}]},
-            ],
+            "elements": elements,
         }
         client.reply_card(row["message_id"], card)
         with db:

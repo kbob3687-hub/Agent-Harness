@@ -89,3 +89,9 @@ CREATE TABLE IF NOT EXISTS feishu_bot_messages(
   status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
   ready_at REAL NOT NULL, last_error TEXT
 );
+CREATE TABLE IF NOT EXISTS feishu_rule_reviews(
+  change_id INTEGER PRIMARY KEY REFERENCES feishu_changes,
+  candidate INTEGER NOT NULL UNIQUE REFERENCES raw_candidates,
+  family TEXT NOT NULL, amount INTEGER, unit TEXT,
+  notified_at TEXT, attempts INTEGER NOT NULL DEFAULT 0, ready_at REAL NOT NULL DEFAULT 0
+);

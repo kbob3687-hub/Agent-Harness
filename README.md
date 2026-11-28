@@ -69,6 +69,10 @@ npm run dev
 
 群聊问答可复用长连接。添加 `im.message.receive_v1`，授权接收群聊 @机器人消息和以应用身份发送消息，将机器人加入测试群，并设置 `FEISHU_GROUP_ID`。机器人用青禾仿真身份在该群回答，采用离线模板并引用当前规则。
 
+绑定文档的新段落和更新段落会自动进入审核。群里问相关规则时，卡片会显示已生效口径、待核准正文和飞书原文。新增事项发布后可用条款中的关键词查询。工作台仍能查看和处理候选。
+
+要在飞书审批，请在应用的「回调配置」启用长连接并添加卡片回传交互 `card.action.trigger`，然后发布应用版本。在接收进程设置 `FEISHU_ACTOR_OPEN_IDS`，例如 `{"q_owner":"ou_负责人在本应用中的ID"}`。系统向映射到的项目负责人私发卡片，只有该负责人可以点击「立即核准生效」。按钮以点击时刻为生效时点。飞书通知的操作者显示名可通过 `FEISHU_OPERATOR_NAMES` 配置。
+
 也可用 `feishu-serve` 接收 HTTP 回调。设置 `FEISHU_VERIFICATION_TOKEN`，将飞书的 HTTPS 回调转发到本机 `127.0.0.1:8765` 的 `POST /webhooks/feishu`。启用加密回调时还需设置 `FEISHU_ENCRYPT_KEY` 并安装 `cryptography`。
 
 ## 测试与评测

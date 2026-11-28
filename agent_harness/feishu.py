@@ -71,6 +71,9 @@ class FeishuClient:
     def _token(self):
         if self.user_token:
             return self.user_token
+        return self._app_token()
+
+    def _app_token(self):
         if not self.app_id or not self.app_secret:
             raise FeishuError("请配置 FEISHU_APP_ID 和 FEISHU_APP_SECRET，或提供 FEISHU_USER_ACCESS_TOKEN")
         if monotonic() >= self.expires:
@@ -88,7 +91,13 @@ class FeishuClient:
         self._request(f"/im/v1/messages/{message_id}/reply", method="POST",
                       body={"msg_type": "interactive", "content": encode(card),
                             "uuid": message_id},
-                      token=self._token())
+                      token=self._app_token())
+
+    def send_review_card(self, owner, card, key):
+        self._request("/im/v1/messages", query={"receive_id_type": "open_id"},
+                      method="POST", body={"receive_id": owner, "msg_type": "interactive",
+                                           "content": encode(card), "uuid": key},
+                      token=self._app_token())
 
     def snapshot(self, doc, since=None):
         token = self._token()

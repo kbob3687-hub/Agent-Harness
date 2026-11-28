@@ -74,6 +74,7 @@ def build_hash():
                 "tool_agent.py",
                 "review.py",
                 "feishu.py",
+                "feishu_rules.py",
                 "feishu_webhook.py",
             )
         )
@@ -784,6 +785,16 @@ class Harness:
             return answer("deny", "当前无访问权限。")
         if receipt and scope_status != "clarify":
             return self._answer_receipt(tr, answer, actor, project, snap["seq"], at, question)
+        if scope_status == "ok" and not resumed and len(topics) <= 1:
+            from .feishu_rules import match_published_rule, without_topic_aliases
+
+            generic_query = without_topic_aliases(question, topics[0] if topics else None)
+            matches = match_published_rule(self, actor, project, snap["seq"], at, generic_query)
+            if len(matches) == 1:
+                rule = matches[0]
+                return answer("answer", rule["body"], [rule["ref"]], family=rule["family"])
+            if matches:
+                return answer("clarify", "有多条相关规则，请补充具体事项。")
         if resumed:
             tr.log(
                 "resume_intent",
