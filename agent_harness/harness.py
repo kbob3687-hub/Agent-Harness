@@ -22,7 +22,7 @@ ENGINE = "extractive-v1"
 TOPICS = {
     "meal": ("午餐", "午饭"),
     "ride": ("夜间返程", "打车", "打一辆车", "出租车", "拼车", "网约车"),
-    "kit": ("现场物料", "物料", "采购上限"),
+    "kit": ("现场物料", "物料", "采购上限", "每场能报多少"),
     "print": ("印刷", "取件"),
 }
 LABELS = {
@@ -73,6 +73,8 @@ def build_hash():
                 "grounded_model.py",
                 "tool_agent.py",
                 "review.py",
+                "feishu.py",
+                "feishu_webhook.py",
             )
         )
     )
@@ -180,6 +182,12 @@ class Harness:
 
         trace = Trace(actor, "review_publish", {"candidate": candidate, "revision": revision})
         return publish(self, trace, actor, candidate, revision)
+
+    def feishu_history(self, actor, workspace, start, end, document=None):
+        from .feishu import history
+
+        trace = Trace(actor, "feishu_history", dict(workspace=workspace, start=start, end=end, document=document))
+        return trace.finish(self.db, **history(self, actor, workspace, start, end, document))
 
     def doc_title(self, doc):
         if doc in self.docs:
@@ -687,6 +695,12 @@ class Harness:
         history=(),
         continue_from=None,
     ):
+        from .feishu import answer_history, is_history_question
+
+        if mode not in ("bare", "rag") and is_history_question(question):
+            trace = Trace(actor, "ask", dict(question=question, workspace=workspace, as_of=as_of, mode=mode))
+            trace.log("feishu_history_lookup")
+            return trace.finish(self.db, **answer_history(self, actor, workspace, question, as_of))
         snap = self._release(release)
         at = instant(as_of)
         requested_at = at
