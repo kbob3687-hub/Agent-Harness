@@ -18,7 +18,7 @@ from agent_harness.feishu import (
     process_next, recent_changes, stage_review,
 )
 from agent_harness.feishu_webhook import PATH, _socket_dispatcher, create_server, verify_callback
-from agent_harness.feishu_bot import enqueue_message, process_message
+from agent_harness.feishu_bot import UNAVAILABLE, enqueue_message, process_message
 from agent_harness.harness import Harness, execute, instant
 
 
@@ -213,32 +213,114 @@ class FeishuFlowTests(unittest.TestCase):
         self.assertIsNone(recent_changes(self.harness, "y_reader", "qinghe"))
 
     def test_group_question_uses_authorized_project_and_deduplicates(self):
+        try:
+            from fastapi.testclient import TestClient
+            from agent_harness import web_api
+        except ImportError:
+            self.skipTest("需要工作台的 FastAPI 与 HTTP 测试依赖")
+
         payload = {
             "event": {
                 "sender": {"sender_type": "user"},
                 "message": {
                     "message_id": "om_test", "chat_id": "oc_test", "chat_type": "group",
                     "message_type": "text", "content": json.dumps({"text": "@_user_1 今天每场能报多少？"}),
-                    "mentions": [{"key": "@_user_1"}],
+                    "mentions": [{"key": "@_user_1", "id": {"open_id": "ou_bot"}}],
                 },
             },
         }
-        class Client:
-            def __init__(self):
-                self.cards = []
+        from contextlib import nullcontext
+        from io import BytesIO
+        from urllib.parse import urlsplit
+        from unittest.mock import Mock
 
-            def reply_card(self, message_id, card):
-                self.cards.append((message_id, card))
+        client = Mock()
+        self.enterContext(patch.object(web_api, "DB_PATH", self.database))
+        self.enterContext(patch.dict("os.environ", {
+            "FEISHU_GROUP_ID": "oc_test", "FEISHU_BOT_OPEN_ID": "ou_bot",
+            "FEISHU_GROUP_API_TOKEN": "test-bridge", "FEISHU_GROUP_SHARED_DOCS": "Q01",
+            "FEISHU_GROUP_QA_URL": "http://127.0.0.1:8000/api/ask",
+            "FEISHU_WORKBENCH_URL": "https://demo.example/workbench/",
+        }))
+        clock = self.enterContext(patch("agent_harness.feishu_bot.datetime", wraps=datetime))
+        clock.now.return_value = datetime.fromisoformat("2026-11-29T09:29:59+08:00")
+        api = self.enterContext(TestClient(web_api.app))
+        headers = {"X-Feishu-Group-Id": "oc_test", "X-Feishu-Group-Token": "test-bridge"}
+        req = dict(actor="q_owner", workspace="qinghe", mode="bare", as_of="2020-01-01", question=QUESTION)
 
-        client = Client()
-        with patch.dict("os.environ", {"FEISHU_GROUP_ID": "oc_test"}):
+        def backend(request, timeout):
+            self.assertEqual(request.full_url, "http://127.0.0.1:8000/api/ask")
+            resp = api.post("/api/ask", content=request.data, headers=dict(request.header_items()))
+            self.assertEqual(resp.status_code, 200)
+            return nullcontext(BytesIO(resp.content))
+
+        self.enterContext(patch("agent_harness.feishu_bot.urlopen", side_effect=backend))
+        self.assertEqual(api.post("/api/ask", headers={"X-Feishu-Group-Id": "oc_test"}, json=req).status_code, 403)
+        self.assertEqual(api.post("/api/ask", headers=headers, json=req).json()["result"]["amount"], 300)
+        message = payload["event"]["message"]
+        self.assertFalse(enqueue_message(self.db, {"event": {"sender": {"sender_type": "user"},
+                           "message": dict(message, chat_id="oc_other")}}))
+        self.assertFalse(enqueue_message(self.db, {"event": {"sender": {"sender_type": "user"},
+                           "message": dict(message, mentions=[{"key": "@_user_1", "id": {"open_id": "ou_other"}}])}}))
+        self.assertTrue(enqueue_message(self.db, payload))
+        self.assertFalse(enqueue_message(self.db, payload))
+        self.assertTrue(process_message(self.db, client))
+        self.assertFalse(process_message(self.db, client))
+        client.reply_card.assert_called_once()
+        message_id, card = client.reply_card.call_args.args
+        self.assertEqual(message_id, "om_test")
+        self.assertIn("300", card["header"]["title"]["content"])
+        self.assertIn("适用时间", card["elements"][1]["text"]["content"])
+        self.assertIn("Q01#kit", card["elements"][2]["text"]["content"])
+        self.assertNotIn("change=", card["elements"][-1]["actions"][0]["url"])
+
+        self.client.edit()
+        enqueue(self.db, event("edit-for-card"))
+        self.assertTrue(self.drain())
+        change = next(item["id"] for item in recent_changes(self.harness, "q_reader", "qinghe")["changes"]
+                      if item["block_id"] == "kit")
+        row = change_for_review(self.harness, "q_reader", change)
+        candidate, = stage_review(self.harness, "q_reader", row)["result"]["candidates"]
+        approved = self.run_command("review_approve", actor="q_owner", candidate=candidate, family="kit",
+                                    effective_from=EFFECTIVE, rule_text=AFTER, amount=360, unit="场")
+        self.run_command("review_publish", actor="q_owner", candidate=candidate, revision=approved["revision"])
+        self.assertEqual(api.post("/api/ask", headers=headers, json=req).json()["result"]["amount"], 300)
+        clock.now.return_value = datetime.fromisoformat(EFFECTIVE)
+        self.assertEqual(api.post("/api/ask", headers=headers, json=req).json()["result"]["answer"], UNAVAILABLE)
+        with patch.dict("os.environ", {"FEISHU_GROUP_SHARED_DOCS": "Q01,docx:qinghe_doc,Y01"}):
+            for question in ("云帆每场能报多少？", "昨天下午青禾补贴通知谁改了哪一段？"):
+                reply = api.post("/api/ask", headers=headers, json=dict(req, question=question)).json()
+                self.assertEqual(reply["result"]["answer"], UNAVAILABLE)
+                self.assertEqual(reply["result"]["citations"], [])
+            message["message_id"] = "om_after"
             self.assertTrue(enqueue_message(self.db, payload))
-            self.assertFalse(enqueue_message(self.db, payload))
             self.assertTrue(process_message(self.db, client))
-            self.assertFalse(process_message(self.db, client))
-        self.assertEqual(len(client.cards), 1)
-        self.assertIn("300", client.cards[0][1]["elements"][0]["text"]["content"])
-        self.assertIn("Q01#kit", client.cards[0][1]["elements"][1]["elements"][0]["content"])
+        card = client.reply_card.call_args.args[1]
+        self.assertIn("360", card["header"]["title"]["content"])
+        self.assertIn("2026-11-29 09:30", card["elements"][1]["text"]["content"])
+        button = card["elements"][-1]["actions"][0]
+        self.assertIn("Diff 与审批详情", button["text"]["content"])
+        target = urlsplit(button["url"])
+        self.assertEqual(target.path, "/workbench/")
+        self.assertEqual(target.fragment, f"feishu-change-{change}")
+        self.assertIn(f"change={change}", target.query)
+        with self.db:
+            batch = self.db.execute(
+                """INSERT INTO feishu_batches(document,from_revision,to_revision,from_observed,to_observed)
+                   VALUES('qinghe_doc',2,3,'2026-11-28T15:01:00+08:00','2026-11-29T15:01:00+08:00')""",
+            ).lastrowid
+            self.db.executemany(
+                "INSERT INTO feishu_changes(batch,block_id,kind,after) VALUES(?,?,'added','后来补充的内容')",
+                [(batch, f"new_{index}") for index in range(20)],
+            )
+        latest = api.get("/api/feishu/changes", params={"actor": "q_reader", "workspace": "qinghe"})
+        self.assertNotIn(change, [item["id"] for item in latest.json()["changes"]])
+        detail = api.get("/api/feishu/changes", params={"actor": "q_reader", "workspace": "qinghe", "change": change})
+        evidence, = detail.json()["changes"]
+        self.assertEqual((evidence["id"], evidence["before"], evidence["after"]), (change, BEFORE, AFTER))
+        self.assertEqual(evidence["review"][0]["published_by"], "q_owner")
+        denied = api.get("/api/feishu/changes", params={"actor": "y_reader", "workspace": "qinghe", "change": change})
+        self.assertEqual(denied.status_code, 403)
 
     def test_retry_late_events_and_time_and_document_filters(self):
         port, _ = self.start_receiver()

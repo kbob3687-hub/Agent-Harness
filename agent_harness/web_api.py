@@ -10,7 +10,7 @@ from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
 from threading import Lock
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import FastAPI, HTTPException, Header
 from fastapi.staticfiles import StaticFiles
@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 
 from .embeddings import BgeEmbedder
 from .feishu import FeishuClient, FeishuError, bind, change_for_review, recent_changes, stage_review
+from .feishu_bot import authorized_group, group_answer
 from .grounded_model import GroundedChatModel
 from .harness import Harness, ROOT, execute, instant
 from .model_client import ChatModel
@@ -354,7 +355,17 @@ def get_meta(x_deepseek_key: str | None = Header(default=None)):
 
 
 @app.post("/api/ask")
-def post_ask(req: AskRequest, x_deepseek_key: str | None = Header(default=None)):
+def post_ask(
+    req: AskRequest,
+    x_deepseek_key: str | None = Header(default=None),
+    x_feishu_group_id: Annotated[str | None, Header()] = None,
+    x_feishu_group_token: Annotated[str | None, Header()] = None,
+):
+    if x_feishu_group_id is not None or x_feishu_group_token is not None:
+        if not authorized_group(x_feishu_group_id, x_feishu_group_token):
+            raise HTTPException(status_code=403, detail="飞书群问答凭据无效。")
+        with closing(_ensure_db()) as db:
+            return {"result": group_answer(Harness(db), req.question[:2000])}
     api_key = _resolve_api_key(x_deepseek_key)
     mode = req.mode
     if mode not in MODES:
@@ -659,9 +670,9 @@ def get_review_samples():
 
 
 @app.get("/api/feishu/changes")
-def get_feishu_changes(actor: str, workspace: str):
+def get_feishu_changes(actor: str, workspace: str, change: int | None = None):
     with closing(_ensure_db()) as db:
-        result = recent_changes(Harness(db), actor, workspace)
+        result = recent_changes(Harness(db), actor, workspace, change)
         if result is None:
             raise HTTPException(status_code=403, detail="当前没有该项目的访问权限。")
         return result

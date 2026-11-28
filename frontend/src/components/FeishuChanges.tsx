@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { ExternalLink, FileDiff } from 'lucide-react'
 import { api } from '../api'
-import type { FeishuChange, FeishuFeed } from '../types'
+import type { FeishuChange, FeishuFeed, MetaResponse } from '../types'
 import { clockInput, errorMessage, timestamp } from '../workbench'
 
 const kinds = { added: '新增段落', modified: '修改段落', deleted: '删除段落' }
@@ -31,11 +31,13 @@ function ParagraphDiff({ change }: { change: FeishuChange }) {
   </div>
 }
 
-export function FeishuChanges({ actor, workspace, canBind, onCandidate }: {
+export function FeishuChanges({ actor, workspace, canBind, onCandidate, focusChange, actors }: {
   actor: string
   workspace: string
   canBind: boolean
   onCandidate: (candidate: number) => Promise<void>
+  focusChange?: number
+  actors: MetaResponse['actors']
 }) {
   const [feed, setFeed] = useState<FeishuFeed>()
   const [seenChange, setSeenChange] = useState<number>()
@@ -47,6 +49,7 @@ export function FeishuChanges({ actor, workspace, canBind, onCandidate }: {
   const [notice, setNotice] = useState('')
   const newest = feed?.changes[0]?.id ?? 0
   const hasNewChange = seenChange !== undefined && newest !== seenChange && newest !== 0
+  const focused = feed?.changes.find((change) => change.id === focusChange)?.id
 
   useEffect(() => {
     let active = true
@@ -55,7 +58,7 @@ export function FeishuChanges({ actor, workspace, canBind, onCandidate }: {
       if (loading || document.hidden) return
       loading = true
       try {
-        const next = await api.getFeishuChanges(actor, workspace)
+        const next = await api.getFeishuChanges(actor, workspace, focusChange)
         if (active) {
           setFeed(next)
           setSeenChange((prior) => prior ?? next.changes[0]?.id ?? 0)
@@ -73,7 +76,14 @@ export function FeishuChanges({ actor, workspace, canBind, onCandidate }: {
       window.clearInterval(timer)
       document.removeEventListener('visibilitychange', load)
     }
-  }, [actor, workspace, refresh])
+  }, [actor, workspace, refresh, focusChange])
+
+  useEffect(() => {
+    if (focused === undefined) return
+    const change = document.getElementById(`feishu-change-${focused}`)
+    change?.scrollIntoView({ block: 'start' })
+    change?.focus({ preventScroll: true })
+  }, [focused])
 
   async function bindDocument(event: FormEvent) {
     event.preventDefault()
@@ -106,8 +116,10 @@ export function FeishuChanges({ actor, workspace, canBind, onCandidate }: {
   return <section className="panel feishu-panel" aria-labelledby="feishu-heading">
     <div className="panel-heading">
       <h2 id="feishu-heading"><FileDiff size={17} />飞书文档变更</h2>
-      <span className="muted" role="status">{hasNewChange ? '收到新变更' :
-        feed?.pending_events ? '正在读取新版文档…' : feed?.documents.length ? '每 3 秒刷新' : ''}</span>
+      {focusChange !== undefined ? <a className="text-link" href={'?' + new URLSearchParams({
+        tab: 'governance', workspace,
+      })}>查看全部变更</a> : <span className="muted" role="status">{hasNewChange ? '收到新变更' :
+        feed?.pending_events ? '正在读取新版文档…' : feed?.documents.length ? '每 3 秒刷新' : ''}</span>}
     </div>
     <div className="panel-body form-stack">
       {canBind && <form className="feishu-bind" onSubmit={(event) => void bindDocument(event)}>
@@ -125,10 +137,12 @@ export function FeishuChanges({ actor, workspace, canBind, onCandidate }: {
         </li>)}
       </ul>}
       {feed && !feed.changes.length && <p className="muted">
-        {feed.pending_events ? '正在计算段落差异。' : feed.documents.length
+        {focusChange !== undefined ? '当前项目中找不到这条可读变更。' :
+          feed.pending_events ? '正在计算段落差异。' : feed.documents.length
           ? '保存飞书文档的修改后，变更会出现在这里。' : '当前项目还没有绑定飞书文档。'}
       </p>}
       {feed?.changes.map((change, index) => <article key={change.id}
+        id={`feishu-change-${change.id}`} tabIndex={change.id === focusChange ? -1 : undefined}
         className={'feishu-change' + (index === 0 && hasNewChange ? ' feishu-new' : '')}>
         <header>
           <div><h3>{change.title}</h3><p className="muted">
@@ -139,6 +153,14 @@ export function FeishuChanges({ actor, workspace, canBind, onCandidate }: {
           </span>
         </header>
         <ParagraphDiff change={change} />
+        {change.id === focusChange && change.review.map((review) => {
+          const reviewer = review.published_by ?? review.approved_by
+          return <p key={review.candidate} className="muted">
+            {reviewStates[review.state]} · 候选 #{review.candidate}
+            {reviewer ? ` · ${actors[reviewer]?.label ?? reviewer}` : ''}
+            {review.effective_from ? ` · 生效于 ${timestamp(clockInput(review.effective_from))}` : ''}
+          </p>
+        })}
         <footer>
           <p className="muted">{change.operators.length > 0
             ? `飞书通知中的操作者：${change.operators.map((op) => op.display).join('、')} · 段落归属待确认`

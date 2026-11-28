@@ -12,6 +12,7 @@ interface Props {
   mode: string
   meta: MetaResponse
   tickets: TicketItem[]
+  focusChange?: number
   ticketError?: string
   onTicketsChanged: () => void
   onPublish: () => Promise<void>
@@ -162,7 +163,7 @@ function ReviewForm({ candidate, actor, canApprove, onDone }: {
   </form>
 }
 
-export function ReviewWorkbench({ actor, workspace, meta, mode, tickets, ticketError, onTicketsChanged, onPublish }: Props) {
+export function ReviewWorkbench({ actor, workspace, meta, mode, tickets, ticketError, focusChange, onTicketsChanged, onPublish }: Props) {
   const [samples, setSamples] = useState<RawSample[]>([])
   const [candidates, setCandidates] = useState<RawCandidate[]>([])
   const [sampleId, setSampleId] = useState('')
@@ -277,6 +278,7 @@ export function ReviewWorkbench({ actor, workspace, meta, mode, tickets, ticketE
     {notice && <p className="notice success" role="status">{notice}</p>}
     {!allowed && <p className="notice warning"><LockKeyhole size={15} /> 当前身份没有该项目的操作权限。</p>}
     {allowed && <FeishuChanges actor={actor} workspace={workspace}
+      focusChange={focusChange} actors={meta.actors}
       canBind={Boolean(info?.owner.includes(workspace))} onCandidate={openFeishuCandidate} />}
     <div className="review-grid">
       <section className="panel">
