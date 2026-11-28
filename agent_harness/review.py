@@ -251,6 +251,7 @@ def publish(h, trace, actor, candidate, revision):
         "UPDATE raw_candidates SET state='published',published_ref=? WHERE id=?",
         (ref, candidate),
     )
+    h._resolve_outdated(trace, release)
     trace.log(
         "index_reviewed_rule",
         release=release,

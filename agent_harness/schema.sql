@@ -36,6 +36,11 @@ CREATE TABLE IF NOT EXISTS runs(
 CREATE TABLE IF NOT EXISTS feedback(
   id INTEGER PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs, ticket INTEGER NOT NULL REFERENCES tickets
 );
+CREATE TABLE IF NOT EXISTS outdated_feedback(
+  run_id TEXT PRIMARY KEY REFERENCES runs, ticket INTEGER NOT NULL REFERENCES tickets,
+  as_of TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', reported_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS outdated_feedback_by_ticket ON outdated_feedback(ticket,as_of);
 CREATE TABLE IF NOT EXISTS raw_candidates(
   id INTEGER PRIMARY KEY, space TEXT NOT NULL, source TEXT NOT NULL, digest TEXT NOT NULL,
   start_offset INTEGER NOT NULL, end_offset INTEGER NOT NULL, quote TEXT NOT NULL,

@@ -64,6 +64,34 @@ class AutoRouteTests(unittest.TestCase):
             "fast",
         )
 
+    def test_verified_answer_keeps_citation_and_adds_pending_notice(self):
+        model = Model(reply())
+        with closing(sqlite3.connect(":memory:")) as db:
+            harness = Harness(db, model=model, embedder=Embeddings())
+            execute(db, harness, "ingest")
+            query = dict(
+                actor="q_reader",
+                workspace="qinghe",
+                question="青禾场地可退押金找谁批？",
+                as_of="2026-11-22T10:00:00+08:00",
+                mode="auto",
+            )
+            first = execute(db, harness, "ask", **query)
+            execute(
+                db,
+                harness,
+                "feedback",
+                actor=query["actor"],
+                run_id=first["run_id"],
+                kind="outdated",
+                proposal="听说改成财务审批",
+            )
+            second = execute(db, harness, "ask", **query)
+        self.assertTrue(second["result"]["outdated_feedback_pending"])
+        self.assertEqual(second["result"]["citations"], ["Q01#venue"])
+        self.assertNotIn("财务审批", second["result"]["answer"])
+        self.assertEqual(model.fast_calls, 2)
+
     def test_evidence_gap_continues_within_same_run(self):
         model = Model(
             reply("need_evidence"),

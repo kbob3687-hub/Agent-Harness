@@ -1,0 +1,103 @@
+import { useCallback, useEffect, useState } from 'react'
+import { api } from './api'
+import { TopBar, type ActiveTab } from './components/TopBar'
+import { QaWorkbench } from './components/QaWorkbench'
+import { ReviewWorkbench } from './components/ReviewWorkbench'
+import { RuleTimeline } from './components/RuleTimeline'
+import { EvalWorkbench } from './components/EvalWorkbench'
+import type { MetaResponse, TicketItem } from './types'
+
+function App() {
+  const [meta, setMeta] = useState<MetaResponse | null>(null)
+  const [error, setError] = useState('')
+  const [tab, setTab] = useState<ActiveTab>('qa')
+  const [actor, setActor] = useState('dual')
+  const [workspace, setWorkspace] = useState('qinghe')
+  const [asOf, setAsOf] = useState('2026-11-22T10:00:00+08:00')
+  const [release, setRelease] = useState('')
+  const [mode, setMode] = useState('template')
+  const [ticketState, setTicketState] = useState<{ actor: string; items: TicketItem[]; error?: string }>()
+  const [ticketVersion, setTicketVersion] = useState(0)
+  const tickets = ticketState?.actor === actor ? ticketState.items : []
+  const workspaceTickets = tickets.filter((ticket) => ticket.space === workspace)
+  const ownerFeedbackCount = workspaceTickets.filter((ticket) =>
+    ticket.is_owner && ticket.kind === 'outdated' && ticket.status === 'open').length
+  const owner = Boolean(meta?.actors[actor]?.owner.length)
+  const ready = Boolean(meta)
+  const refreshTickets = () => setTicketVersion((value) => value + 1)
+
+  const refresh = useCallback(async () => {
+    try { setMeta(await api.getMeta()); setError('') }
+    catch (e) { setError(e instanceof Error ? e.message : '连接失败') }
+  }, [])
+  useEffect(() => {
+    if (!ready) return
+    let live = true
+    let loading = false
+    const load = async () => {
+      if (loading || document.hidden) return
+      loading = true
+      try {
+        const { tickets: items } = await api.getTickets(actor)
+        if (live) setTicketState({ actor, items })
+      } catch {
+        if (live) setTicketState((prior) => ({
+          actor, items: prior?.actor === actor ? prior.items : [], error: '暂时无法更新项目工单。',
+        }))
+      } finally {
+        loading = false
+      }
+    }
+    void load()
+    const timer = owner ? window.setInterval(() => void load(), 15000) : undefined
+    document.addEventListener('visibilitychange', load)
+    return () => {
+      live = false
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', load)
+    }
+  }, [actor, owner, ready, tab, ticketVersion])
+  useEffect(() => {
+    let attached = true
+    void api.getMeta().then((value) => { if (attached) setMeta(value) })
+      .catch((e: unknown) => { if (attached) setError(e instanceof Error ? e.message : '连接失败') })
+    return () => { attached = false }
+  }, [])
+
+  const syncContext = (context: { actor: string; workspace: string; asOf: string; mode?: string }) => {
+    setActor(context.actor)
+    setWorkspace(context.workspace)
+    setAsOf(context.asOf)
+    if (context.mode) setMode(context.mode)
+  }
+
+  return (
+    <div className="app-shell">
+      <TopBar meta={meta} activeTab={tab} onTabChange={setTab}
+        ownerFeedbackCount={ownerFeedbackCount}
+        actor={actor} onActorChange={setActor} workspace={workspace} onWorkspaceChange={setWorkspace}
+        asOf={asOf} onAsOfChange={setAsOf} release={release} onReleaseChange={setRelease}
+        mode={mode} onModeChange={setMode} onKeyUpdated={() => void refresh()} />
+      <main className="app-content">
+        {error && <div className="notice danger app-notice" role="alert">
+          暂时连不上项目知识库。 <button className="text-link" onClick={refresh}>重试连接</button>
+        </div>}
+        <div hidden={tab !== 'qa'}>
+          <QaWorkbench meta={meta} actor={actor} workspace={workspace} asOf={asOf} release={release} mode={mode}
+            onFeedback={refreshTickets} onSyncContext={syncContext}
+            onGoToGovernance={(space) => { setWorkspace(space); setTab('governance') }} />
+        </div>
+        {meta && tab === 'governance' && <ReviewWorkbench key={actor + workspace}
+          meta={meta} actor={actor} workspace={workspace} mode={mode} tickets={workspaceTickets}
+          ticketError={ticketState?.actor === actor ? ticketState.error : undefined}
+          onTicketsChanged={refreshTickets} onPublish={refresh} />}
+        {meta && tab === 'timeline' && <RuleTimeline actor={actor} workspace={workspace} asOf={asOf}
+          release={release} meta={meta} onWorkspaceChange={setWorkspace} />}
+        {meta && tab === 'eval' && <EvalWorkbench key={actor} actor={actor} workspace={workspace}
+          asOf={asOf} release={release} hasKey={meta.has_api_key} />}
+      </main>
+    </div>
+  )
+}
+
+export default App
