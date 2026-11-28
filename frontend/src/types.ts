@@ -147,7 +147,13 @@ export interface FeishuChange {
   to_revision: number;
   to_observed: string;
   operators: { display: string }[];
-  review: { candidate: number; state: RawCandidate['state'] }[];
+  review: {
+    candidate: number;
+    state: RawCandidate['state'];
+    approved_by: string | null;
+    published_by: string | null;
+    effective_from: string | null;
+  }[];
 }
 
 export interface FeishuFeed {

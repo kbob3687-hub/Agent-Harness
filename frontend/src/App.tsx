@@ -7,10 +7,18 @@ import { RuleTimeline } from './components/RuleTimeline'
 import { EvalWorkbench } from './components/EvalWorkbench'
 import type { MetaResponse, TicketItem } from './types'
 
+function initialGovernanceLink() {
+  const query = new URLSearchParams(window.location.search)
+  if (query.get('tab') !== 'governance' || query.get('workspace') !== 'qinghe') return null
+  const change = Number(query.get('change'))
+  return { workspace: 'qinghe', change: Number.isSafeInteger(change) && change > 0 ? change : undefined }
+}
+
 function App() {
+  const [governanceLink] = useState(initialGovernanceLink)
   const [meta, setMeta] = useState<MetaResponse | null>(null)
   const [error, setError] = useState('')
-  const [tab, setTab] = useState<ActiveTab>('qa')
+  const [tab, setTab] = useState<ActiveTab>(governanceLink ? 'governance' : 'qa')
   const [actor, setActor] = useState('dual')
   const [workspace, setWorkspace] = useState('qinghe')
   const [asOf, setAsOf] = useState('2026-11-22T10:00:00+08:00')
@@ -89,6 +97,7 @@ function App() {
         </div>
         {meta && tab === 'governance' && <ReviewWorkbench key={actor + workspace}
           meta={meta} actor={actor} workspace={workspace} mode={mode} tickets={workspaceTickets}
+          focusChange={workspace === governanceLink?.workspace ? governanceLink.change : undefined}
           ticketError={ticketState?.actor === actor ? ticketState.error : undefined}
           onTicketsChanged={refreshTickets} onPublish={refresh} />}
         {meta && tab === 'timeline' && <RuleTimeline actor={actor} workspace={workspace} asOf={asOf}

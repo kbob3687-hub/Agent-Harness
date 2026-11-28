@@ -68,12 +68,9 @@ class FeishuClient:
             raise FeishuError(f"飞书 API 错误 {payload.get('code')}: {payload.get('msg')}")
         return payload
 
-    def _token(self):
-        if self.user_token:
+    def _token(self, *, as_bot=False):
+        if self.user_token and not as_bot:
             return self.user_token
-        return self._app_token()
-
-    def _app_token(self):
         if not self.app_id or not self.app_secret:
             raise FeishuError("请配置 FEISHU_APP_ID 和 FEISHU_APP_SECRET，或提供 FEISHU_USER_ACCESS_TOKEN")
         if monotonic() >= self.expires:
@@ -91,13 +88,13 @@ class FeishuClient:
         self._request(f"/im/v1/messages/{message_id}/reply", method="POST",
                       body={"msg_type": "interactive", "content": encode(card),
                             "uuid": message_id},
-                      token=self._app_token())
+                      token=self._token(as_bot=True))
 
     def send_review_card(self, owner, card, key):
         self._request("/im/v1/messages", query={"receive_id_type": "open_id"},
                       method="POST", body={"receive_id": owner, "msg_type": "interactive",
                                            "content": encode(card), "uuid": key},
-                      token=self._app_token())
+                      token=self._token(as_bot=True))
 
     def snapshot(self, doc, since=None):
         token = self._token()
@@ -365,9 +362,17 @@ def history(h, actor, workspace, start, end, document=None):
                 truncated=len(changes) > 100 or len(comments) > 100)
 
 
-def recent_changes(h, actor, workspace):
+def recent_changes(h, actor, workspace, change=None):
     if not _allowed(h, actor, workspace):
         return None
+    names = json.loads(os.environ.get("FEISHU_OPERATOR_NAMES", "{}"))
+    if change is not None:
+        rows = _change_rows(h.db, "d.space=? AND c.id=?", (workspace, change), 1)
+        documents = h.db.execute(
+            "SELECT id,title,url,revision FROM feishu_documents WHERE id=?", (rows[0]["document"],)
+        ).fetchall() if rows else []
+        return dict(documents=[dict(row) for row in documents], pending_events=0,
+                    changes=_change_details(h.db, rows, names))
     documents = h.db.execute(
         "SELECT id,title,url,revision FROM feishu_documents WHERE space=? ORDER BY title,id",
         (workspace,),
@@ -378,7 +383,6 @@ def recent_changes(h, actor, workspace):
         (workspace,),
     ).fetchone()[0]
     rows = _change_rows(h.db, "d.space=?", (workspace,), 20)
-    names = json.loads(os.environ.get("FEISHU_OPERATOR_NAMES", "{}"))
     return dict(documents=[dict(row) for row in documents], pending_events=pending,
                 changes=_change_details(h.db, rows, names))
 

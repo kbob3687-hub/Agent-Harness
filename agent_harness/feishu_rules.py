@@ -142,14 +142,18 @@ def match_published_rule(h, actor, project, snapshot_seq, at, question):
     return _best_match(question, rows, "body")
 
 
-def pending_rules(db, project, family, question):
+def pending_rules(db, project, family, question, shared_documents):
+    if not shared_documents:
+        return []
+    documents = tuple(sorted(shared_documents))
+    scope = " AND d.id IN (" + ",".join("?" for _ in documents) + ")"
     if family:
-        rows = _drafts(db, project, " AND r.family=?", (family,))
+        rows = _drafts(db, project, scope + " AND r.family=?", (*documents, family))
         if family in TOPICS:
-            related = _drafts(db, project, " AND r.family LIKE 'feishurule%'")
+            related = _drafts(db, project, scope + " AND r.family LIKE 'feishurule%'", documents)
             rows = _best_match(without_topic_aliases(question, family), related, "after") + rows
     else:
-        rows = _best_match(question, _drafts(db, project), "after")
+        rows = _best_match(question, _drafts(db, project, scope, documents), "after")
     names = json.loads(os.environ.get("FEISHU_OPERATOR_NAMES", "{}"))
     results = []
     for row in rows[:3]:
@@ -157,7 +161,8 @@ def pending_rules(db, project, family, question):
         displays = [operator["display"] for operator in operators]
         # An event can list several editors without attributing individual paragraphs.
         editor = "、".join(dict.fromkeys(displays)) if displays else "编辑者未确认"
-        results.append({"text": row["after"], "editor": editor, "title": row["title"], "url": row["url"]})
+        results.append({"text": row["after"], "editor": editor, "title": row["title"],
+                        "url": row["url"], "change_id": row["change_id"]})
     return results
 
 

@@ -67,9 +67,24 @@ npm run dev
 
 变更历史保留飞书事件时间、文档链接、版本和段落差异。事件携带的操作者是通知证据，具体段落的修改人和修改时间仍需确认。评论与回复通知可订阅 `drive.notice.comment_add_v1`，查询时按 `FEISHU_ACTOR_OPEN_IDS` 匹配通知接收人。
 
-群聊问答可复用长连接。添加 `im.message.receive_v1`，授权接收群聊 @机器人消息和以应用身份发送消息，将机器人加入测试群，并设置 `FEISHU_GROUP_ID`。机器人用青禾仿真身份在该群回答，采用离线模板并引用当前规则。
+### 青禾群聊问答
 
-绑定文档的新段落和更新段落会自动进入审核。群里问相关规则时，卡片会显示已生效口径、待核准正文和飞书原文。新增事项发布后可用条款中的关键词查询。工作台仍能查看和处理候选。
+添加 `im.message.receive_v1`，授权接收群聊 @机器人消息和以应用身份发送消息，将机器人加入青禾演示群。启动现有工作台和 `feishu-listen`（或 `feishu-serve`），两个进程使用同一数据库。机器人只受理演示群内明确 @它的文字问题，调用现有的 `POST /api/ask`，用离线模板裁决当前规则。
+
+| 环境变量 | 设置位置与用途 |
+| --- | --- |
+| `FEISHU_GROUP_ID` | 工作台与接收进程使用同一个飞书群 ID（`oc_…`），绑定到青禾 |
+| `FEISHU_BOT_OPEN_ID` | 接收进程使用机器人的 Open ID（`ou_…`），以核对 @对象 |
+| `FEISHU_GROUP_API_TOKEN` | 两个进程使用同一个随机密钥，对群问答转发鉴权 |
+| `FEISHU_GROUP_SHARED_DOCS` | 工作台使用逗号分隔的群共享资料标识，例如 `Q01,docx:YOUR_DOC_ID`。仅列入允许该群共享的资料 |
+| `FEISHU_GROUP_QA_URL` | 接收进程的问答地址，默认 `http://127.0.0.1:8000/api/ask` |
+| `FEISHU_WORKBENCH_URL` | 接收进程使用的公开入口，填写演示群成员可以打开的工作台 HTTPS 首页 |
+
+群里发送「@机器人 今天每场能报多少？」即可收到金额、适用时间和依据。生效规则位于群共享范围之外时，机器人只提示联系负责人。来自共享飞书文档的已发布规则会带上「查看变更 Diff 与审批详情」按钮，直接打开对应的变更、审批状态和生效日期。静态样例规则的按钮打开青禾审核发布页。
+
+[飞书接收群消息](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/server-side-sdk/nodejs-sdk/handling-events) · [查询机器人信息](https://open.feishu.cn/document/client-docs/bot-v3/bot-overview) · [飞书消息回复](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/im-v1/message/reply)
+
+绑定文档的新段落和更新段落会自动进入审核。群里问相关规则时，卡片会显示已生效口径，以及该群共享文档中的待核准正文，附上飞书文档名和原文链接。新增事项发布后可用条款中的关键词查询。工作台仍能查看和处理候选。
 
 要在飞书审批，请在应用的「回调配置」启用长连接并添加卡片回传交互 `card.action.trigger`，然后发布应用版本。在接收进程设置 `FEISHU_ACTOR_OPEN_IDS`，例如 `{"q_owner":"ou_负责人在本应用中的ID"}`。系统向映射到的项目负责人私发卡片，只有该负责人可以点击「立即核准生效」。按钮以点击时刻为生效时点。飞书通知的操作者显示名可通过 `FEISHU_OPERATOR_NAMES` 配置。
 
