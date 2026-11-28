@@ -15,9 +15,10 @@ from unittest.mock import patch
 
 from agent_harness.feishu import (
     COMMENT, EDIT, FeishuClient, FeishuError, bind, change_for_review, enqueue,
-    process_next, stage_review,
+    process_next, recent_changes, stage_review,
 )
-from agent_harness.feishu_webhook import PATH, create_server, verify_callback
+from agent_harness.feishu_webhook import PATH, _socket_dispatcher, create_server, verify_callback
+from agent_harness.feishu_bot import enqueue_message, process_message
 from agent_harness.harness import Harness, execute, instant
 
 
@@ -182,6 +183,62 @@ class FeishuFlowTests(unittest.TestCase):
         review = next(item for item in updated["changes"] if item["block_id"] == "kit")["review"][0]
         self.assertEqual(review["published_by"], "q_owner")
         self.assertEqual(review["effective_from"], instant(EFFECTIVE))
+
+    def test_sdk_event_reaches_project_change_feed(self):
+        try:
+            import lark_oapi
+        except ModuleNotFoundError:
+            self.skipTest("需要 requirements-feishu.txt 中的飞书长连接 SDK")
+        notify = Event()
+        dispatcher = _socket_dispatcher(lark_oapi, self.database, notify, "cli_demo")
+        self.client.edit()
+        callback = event("socket-edit")
+        callback["header"]["app_id"] = "cli_other"
+        dispatcher.do_without_validation(json.dumps(callback).encode())
+        self.assertFalse(notify.is_set())
+        callback["header"]["app_id"] = "cli_demo"
+        dispatcher.do_without_validation(json.dumps(callback).encode())
+        dispatcher.do_without_validation(json.dumps(callback).encode())
+        self.assertTrue(notify.is_set())
+        feed = recent_changes(self.harness, "q_reader", "qinghe")
+        self.assertEqual(feed["pending_events"], 1)
+        self.assertEqual(feed["changes"], [])
+        self.assertTrue(self.drain())
+        feed = recent_changes(self.harness, "q_reader", "qinghe")
+        change = next(item for item in feed["changes"] if item["block_id"] == "kit")
+        self.assertEqual((change["before"], change["after"]), (BEFORE, AFTER))
+        self.assertEqual(change["events"][0]["event_id"], "socket-edit")
+        self.assertEqual(feed["documents"][0]["revision"], 2)
+        self.assertEqual(feed["pending_events"], 0)
+        self.assertIsNone(recent_changes(self.harness, "y_reader", "qinghe"))
+
+    def test_group_question_uses_authorized_project_and_deduplicates(self):
+        payload = {
+            "event": {
+                "sender": {"sender_type": "user"},
+                "message": {
+                    "message_id": "om_test", "chat_id": "oc_test", "chat_type": "group",
+                    "message_type": "text", "content": json.dumps({"text": "@_user_1 今天每场能报多少？"}),
+                    "mentions": [{"key": "@_user_1"}],
+                },
+            },
+        }
+        class Client:
+            def __init__(self):
+                self.cards = []
+
+            def reply_card(self, message_id, card):
+                self.cards.append((message_id, card))
+
+        client = Client()
+        with patch.dict("os.environ", {"FEISHU_GROUP_ID": "oc_test"}):
+            self.assertTrue(enqueue_message(self.db, payload))
+            self.assertFalse(enqueue_message(self.db, payload))
+            self.assertTrue(process_message(self.db, client))
+            self.assertFalse(process_message(self.db, client))
+        self.assertEqual(len(client.cards), 1)
+        self.assertIn("300", client.cards[0][1]["elements"][0]["text"]["content"])
+        self.assertIn("Q01#kit", client.cards[0][1]["elements"][1]["elements"][0]["content"])
 
     def test_retry_late_events_and_time_and_document_filters(self):
         port, _ = self.start_receiver()

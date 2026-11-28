@@ -2,6 +2,7 @@ import type {
   AskResponse,
   CompareResultItem,
   EvalSummaryResponse,
+  FeishuFeed,
   KnowledgeItem,
   MetaResponse,
   RawCandidate,
@@ -38,6 +39,19 @@ async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
 
 export const api = {
   getMeta: () => request<MetaResponse>('/api/meta'),
+
+  getFeishuChanges: (actor: string, workspace: string) =>
+    request<FeishuFeed>('/api/feishu/changes?' + new URLSearchParams({ actor, workspace })),
+
+  bindFeishuDocument: (actor: string, workspace: string, url: string) =>
+    request<{ document: string; title: string; revision: number }>('/api/feishu/documents', {
+      method: 'POST', body: JSON.stringify({ actor, workspace, url }),
+    }),
+
+  stageFeishuChange: (actor: string, workspace: string, change: number) =>
+    request<{ result: { candidates: number[] } }>(`/api/feishu/changes/${change}/stage`, {
+      method: 'POST', body: JSON.stringify({ actor, workspace }),
+    }),
 
   ask: (payload: {
     actor: string;

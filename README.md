@@ -189,18 +189,25 @@ python -m agent_harness ask --actor dual --workspace qinghe --as-of 2026-11-29T0
 
 ### 飞书文档变更
 
-1. 在飞书开放平台配置 Webhook 和编辑事件 `drive.file.edit_v1`，授权应用或用户读取并订阅青禾新版文档。接收进程默认监听本机 `127.0.0.1:8765`，将外部 HTTPS 的 `POST /webhooks/feishu` 转发到该地址。
-2. 设置 `FEISHU_APP_ID`、`FEISHU_APP_SECRET` 和 `FEISHU_VERIFICATION_TOKEN`。使用用户身份时，通过 `FEISHU_USER_ACCESS_TOKEN` 提供有效凭据。飞书后台启用事件加密时，另设 `FEISHU_ENCRYPT_KEY` 并安装 `cryptography`。
-3. 启动接收进程，绑定文档链接，再到飞书编辑上限。绑定时保存基线并调用文档订阅接口。接收进程先按事件 ID 持久化，后台只读取事件对应的文档。块分页固定在同一个飞书版本。
+1. 在飞书开放平台创建自建应用，为它开通文档读取和文件编辑事件权限。给应用授予演示文档的访问和订阅权限，或者使用具备该文档权限的用户凭据。长连接进程使用 `FEISHU_APP_ID` 和 `FEISHU_APP_SECRET`。文档读取和订阅需要使用用户身份时，另配 `FEISHU_USER_ACCESS_TOKEN`。
+2. 运行下方的长连接进程。在开发者后台选择「使用长连接接收事件」，添加文件编辑事件 `drive.file.edit_v1`，并发布已配置的应用版本。长连接接收无需公网回调地址。 [飞书事件订阅](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/event-subscription-guide/event-subscriptions) · [文件编辑事件](https://open.feishu.cn/document/server-docs/docs/drive-v1/event/list/file-edited)
+3. 启动 [Web 工作台](frontend/README.md)，切换到青禾负责人林岚，在「审核发布 → 飞书文档变更」绑定一份飞书新版文档。绑定时保存基线并订阅该文档。保持页面打开，再到飞书修改段落。接收进程按事件 ID 去重，只读取事件对应的文档，网页每 3 秒刷新已保存的 Diff。点击「送审此段」后，沿用现有核准和生效时点流程。
 
 ```powershell
+python -m pip install -r requirements-feishu.txt
 python -m agent_harness ingest
-python -m agent_harness feishu-serve
-# 以下命令在另一个终端运行，两边使用同一数据库
+python -m agent_harness feishu-listen
+# 可在另一个终端查看或绑定，两边使用同一数据库和应用配置
 python -m agent_harness feishu-bind --actor q_owner --workspace qinghe --url https://YOUR_TENANT.feishu.cn/docx/YOUR_DOC_ID
 python -m agent_harness feishu-history --actor dual --workspace qinghe --document YOUR_DOC_ID --from 2026-11-28T12:00:00+08:00 --to 2026-11-28T18:00:00+08:00
 python -m agent_harness ask --actor dual --workspace qinghe --as-of 2026-11-29T10:00:00+08:00 "昨天下午青禾补贴通知谁改了哪一段？"
 ```
+
+工作台和 CLI 默认共用仓库根目录的 `local.sqlite3`，也可以在两边设置同一个 `AGENT_HARNESS_DB`。通过工作台绑定文档时，启动 FastAPI 的终端也需要同一套飞书凭据。
+
+群聊问答复用同一个长连接。在飞书后台为应用添加「接收消息」事件 `im.message.receive_v1`，开通接收群聊 @机器人消息及以应用身份发送消息的权限，发布应用后把机器人加入测试群。启动接收进程前设置 `FEISHU_GROUP_ID` 为该群的 chat_id，机器人使用青禾项目和青禾执行身份，以离线模板回答并引用当前规则。未设置群 ID 时，首次收到群消息会在接收进程日志中显示群 ID，设置后重启接收进程即可。
+
+需要 HTTP 回调时，使用 `feishu-serve` 代替 `feishu-listen`，设置 `FEISHU_VERIFICATION_TOKEN`，并将公网 HTTPS 的 `POST /webhooks/feishu` 转发到默认本机地址 `127.0.0.1:8765`。飞书后台启用事件加密时，另设 `FEISHU_ENCRYPT_KEY` 并安装 `cryptography`。
 
 变更记录包含前后版本、段落 ID、前后原文、文档链接和飞书事件时间。事件携带的操作者显示为通知证据，段落归属与修改时间显示为未确认。可选的 `FEISHU_OPERATOR_NAMES` 是 ID 到显示名的 JSON 映射。评论和回复通知 `drive.notice.comment_add_v1` 按文档保存通知元数据，可用 `FEISHU_ACTOR_OPEN_IDS` 配置项目成员到飞书 Open ID 的 JSON 映射。查询只向匹配的通知接收人返回该讨论记录。按用户身份接收评论通知时，还需在飞书侧开通对应的用户云文档事件订阅。 [飞书事件订阅](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/event-subscription-guide/event-subscriptions) · [文档及块 API](https://open.feishu.cn/document/ukTMukTMukTM/uUDN04SN0QjL1QDN/docs) · [飞书官方 SDK 事件字段](https://github.com/larksuite/oapi-sdk-go/blob/v3_main/service/drive/v1/model.go)
 

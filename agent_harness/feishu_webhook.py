@@ -1,7 +1,7 @@
 """HTTP callback receiver and event-driven worker for the Feishu integration."""
 
 from base64 import b64decode
-from contextlib import closing
+from contextlib import closing, contextmanager
 from hashlib import sha256
 from hmac import compare_digest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -10,7 +10,8 @@ import logging
 import sqlite3
 from threading import Event, Thread
 
-from .feishu import due_in, enqueue, process_next
+from .feishu import COMMENT, EDIT, due_in, enqueue, process_next
+from .feishu_bot import MESSAGE_EVENT, due_in as bot_due_in, enqueue_message, process_message
 from .harness import encode
 
 
@@ -79,6 +80,14 @@ def connection(database, *, timeout=10):
     return db
 
 
+def _persist_event(database, notify, payload):
+    with closing(connection(database, timeout=1.5)) as db:
+        kind = payload["header"]["event_type"]
+        saved = enqueue_message(db, payload) if kind == MESSAGE_EVENT else enqueue(db, payload)
+        if saved:
+            notify.set()
+
+
 def create_server(address, database, notify, token, encrypt_key=None, app_id=None):
     if not token:
         raise ValueError("请配置 FEISHU_VERIFICATION_TOKEN")
@@ -101,9 +110,7 @@ def create_server(address, database, notify, token, encrypt_key=None, app_id=Non
                 if challenge is not None:
                     self._json(200, challenge)
                     return
-                with closing(connection(database, timeout=1.5)) as db:
-                    if enqueue(db, payload):
-                        notify.set()
+                _persist_event(database, notify, payload)
             except PermissionError:
                 self._json(403, {"error": "invalid_callback_credentials"})
                 return
@@ -131,7 +138,8 @@ def create_server(address, database, notify, token, encrypt_key=None, app_id=Non
     return ThreadingHTTPServer(address, Handler)
 
 
-def serve(address, database, client, token, encrypt_key=None, app_id=None):
+@contextmanager
+def _event_worker(database, client):
     notify, stop = Event(), Event()
 
     def work():
@@ -141,21 +149,70 @@ def serve(address, database, client, token, encrypt_key=None, app_id=None):
                 try:
                     while not stop.is_set() and process_next(db, client):
                         pass
-                    delay = due_in(db)
+                    while not stop.is_set() and process_message(db, client):
+                        pass
+                    delays = [delay for delay in (due_in(db), bot_due_in(db)) if delay is not None]
+                    delay = min(delays) if delays else None
                 except sqlite3.Error:
                     logging.exception("飞书事件处理失败，将自动重试")
                     delay = 5
                 if not stop.is_set():
                     notify.wait(delay)
 
-    with create_server(address, database, notify, token, encrypt_key, app_id) as server:
-        worker = Thread(target=work, name="feishu-events", daemon=True)
-        worker.start()
+    worker = Thread(target=work, name="feishu-events", daemon=True)
+    worker.start()
+    try:
+        yield notify
+    finally:
+        stop.set()
+        notify.set()
+        worker.join(timeout=2)
+
+
+def serve(address, database, client, token, encrypt_key=None, app_id=None):
+    with _event_worker(database, client) as notify:
+        with create_server(address, database, notify, token, encrypt_key, app_id) as server:
+            try:
+                server.serve_forever()
+            except KeyboardInterrupt:
+                pass
+
+
+def _socket_dispatcher(sdk, database, notify, app_id):
+    def receive(event):
+        header = event.header
+        if header.app_id == app_id:
+            _persist_event(database, notify, {
+                "header": {
+                    "event_id": header.event_id,
+                    "event_type": header.event_type,
+                    "create_time": header.create_time,
+                },
+                "event": event.event,
+            })
+
+    builder = sdk.EventDispatcherHandler.builder("", "")
+    for kind in (EDIT, COMMENT, MESSAGE_EVENT):
+        builder.register_p2_customized_event(kind, receive)
+    return builder.build()
+
+
+def listen(database, client):
+    if not client.app_id or not client.app_secret:
+        raise ValueError("长连接需要 FEISHU_APP_ID 和 FEISHU_APP_SECRET")
+    try:
+        import lark_oapi as sdk
+    except ModuleNotFoundError as exc:
+        if exc.name != "lark_oapi":
+            raise
+        raise ValueError("请先运行 python -m pip install -r requirements-feishu.txt") from exc
+    with _event_worker(database, client) as notify:
+        socket = sdk.ws.Client(
+            client.app_id, client.app_secret,
+            event_handler=_socket_dispatcher(sdk, database, notify, client.app_id),
+            log_level=sdk.LogLevel.WARNING,
+        )
         try:
-            server.serve_forever()
+            socket.start()
         except KeyboardInterrupt:
             pass
-        finally:
-            stop.set()
-            notify.set()
-            worker.join(timeout=2)

@@ -17,6 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .embeddings import BgeEmbedder
+from .feishu import FeishuClient, FeishuError, bind, change_for_review, recent_changes, stage_review
 from .grounded_model import GroundedChatModel
 from .harness import Harness, ROOT, execute, instant
 from .model_client import ChatModel
@@ -282,6 +283,17 @@ class StageSampleRequest(BaseModel):
     actor: str
     workspace: str = "qinghe"
     sample_name: str
+
+
+class FeishuBindRequest(BaseModel):
+    actor: str
+    workspace: str
+    url: str = Field(max_length=2048)
+
+
+class FeishuStageRequest(BaseModel):
+    actor: str
+    workspace: str
 
 
 class StageSourceRequest(BaseModel):
@@ -644,6 +656,48 @@ def get_review_samples():
                 }
             )
     return {"samples": samples}
+
+
+@app.get("/api/feishu/changes")
+def get_feishu_changes(actor: str, workspace: str):
+    with closing(_ensure_db()) as db:
+        result = recent_changes(Harness(db), actor, workspace)
+        if result is None:
+            raise HTTPException(status_code=403, detail="当前没有该项目的访问权限。")
+        return result
+
+
+@app.post("/api/feishu/documents")
+def post_feishu_document(req: FeishuBindRequest):
+    client = FeishuClient(
+        os.environ.get("FEISHU_APP_ID"),
+        os.environ.get("FEISHU_APP_SECRET"),
+        os.environ.get("FEISHU_USER_ACCESS_TOKEN"),
+    )
+    with closing(_ensure_db()) as db:
+        try:
+            result = bind(Harness(db), req.actor, req.workspace, req.url.strip(), client)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except FeishuError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        if result["status"] == "deny":
+            raise HTTPException(status_code=403, detail="仅项目负责人可以绑定飞书文档。")
+        return result
+
+
+@app.post("/api/feishu/changes/{change}/stage")
+def post_stage_feishu_change(change: int, req: FeishuStageRequest):
+    with closing(_ensure_db()) as db:
+        h = Harness(db)
+        try:
+            row = change_for_review(h, req.actor, change)
+            if row is None or row["space"] != req.workspace:
+                raise HTTPException(status_code=404, detail="当前项目中没有这条可读变更。")
+            trace = stage_review(h, req.actor, row)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"run_id": trace["run_id"], "result": trace["result"]}
 
 
 @app.get("/api/review/candidates")

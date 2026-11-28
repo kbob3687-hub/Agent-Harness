@@ -19,7 +19,7 @@ from .tool_agent import ToolCallingChatModel
 
 def main():
     cli = argparse.ArgumentParser(prog="python -m agent_harness", description=__doc__)
-    cli.add_argument("--db", type=Path, default=ROOT / "local.sqlite3")
+    cli.add_argument("--db", type=Path, default=Path(os.environ.get("AGENT_HARNESS_DB", ROOT / "local.sqlite3")))
     sub = cli.add_subparsers(dest="command", required=True)
     sub.add_parser("ingest")
     raw = sub.add_parser("ingest-raw", help="从无标签 UTF-8 文档提取待复核候选")
@@ -55,6 +55,7 @@ def main():
     feishu_serve = sub.add_parser("feishu-serve", help="接收飞书回调并计算段落变更")
     feishu_serve.add_argument("--host", default="127.0.0.1")
     feishu_serve.add_argument("--port", type=int, default=8765)
+    sub.add_parser("feishu-listen", help="通过飞书长连接接收事件并计算段落变更")
     feishu_history = sub.add_parser("feishu-history", help="按项目、文档及时间范围查变更")
     feishu_history.add_argument("--actor", required=True)
     feishu_history.add_argument("--workspace", required=True)
@@ -97,11 +98,20 @@ def main():
         with closing(ExtractionModel.connect(key)) as model:
             print(encode(stage_sources(projects=projects, model=model, **args)))
         return
-    if command in ("feishu-bind", "feishu-serve"):
+    if command in ("feishu-bind", "feishu-serve", "feishu-listen"):
         client = FeishuClient(os.environ.get("FEISHU_APP_ID"), os.environ.get("FEISHU_APP_SECRET"),
                               os.environ.get("FEISHU_USER_ACCESS_TOKEN"))
     with closing(sqlite3.connect(database, timeout=10)) as db:
         h = Harness(db)
+        if command == "feishu-listen":
+            from .feishu_webhook import listen
+
+            try:
+                print("正在连接飞书长连接服务…", flush=True)
+                listen(database, client)
+            except ValueError as exc:
+                cli.error(str(exc))
+            return
         if command == "feishu-bind":
             print(encode(bind(h, client=client, **args)))
             return

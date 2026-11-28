@@ -84,3 +84,8 @@ CREATE TABLE IF NOT EXISTS feishu_review_sources(
   candidate INTEGER NOT NULL REFERENCES raw_candidates,
   published_by TEXT, published_at TEXT, PRIMARY KEY(change_id,candidate)
 );
+CREATE TABLE IF NOT EXISTS feishu_bot_messages(
+  message_id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, question TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
+  ready_at REAL NOT NULL, last_error TEXT
+);

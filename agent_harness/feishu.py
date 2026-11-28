@@ -84,6 +84,12 @@ class FeishuClient:
         self._request(f"/drive/v1/files/{doc}/subscribe", query={"file_type": "docx"},
                       method="POST", token=self._token())
 
+    def reply_card(self, message_id, card):
+        self._request(f"/im/v1/messages/{message_id}/reply", method="POST",
+                      body={"msg_type": "interactive", "content": encode(card),
+                            "uuid": message_id},
+                      token=self._token())
+
     def snapshot(self, doc, since=None):
         token = self._token()
         path = f"/docx/v1/documents/{doc}"
@@ -316,28 +322,16 @@ def history(h, actor, workspace, start, end, document=None):
     if document and document.startswith("https://"):
         document = document_id(document)
     parameters = (workspace, document, document, start, end)
-    changes = h.db.execute(
-        """SELECT c.id,c.block_id,c.kind,c.before,c.after,d.url,d.title,d.id AS document,
-                  b.id AS batch,b.from_revision,b.to_revision,b.from_observed,b.to_observed
-           FROM feishu_changes c JOIN feishu_batches b ON b.id=c.batch
-           JOIN feishu_documents d ON d.id=b.document
-           WHERE d.space=? AND (? IS NULL OR d.id=?)
-             AND EXISTS (SELECT 1 FROM feishu_events e WHERE e.batch=b.id
-                         AND e.created_at>=? AND e.created_at<?)
-           ORDER BY b.to_observed DESC,c.id LIMIT 101""", parameters,
-    ).fetchall()
+    changes = _change_rows(
+        h.db,
+        """d.space=? AND (? IS NULL OR d.id=?)
+           AND EXISTS (SELECT 1 FROM feishu_events e WHERE e.batch=b.id
+                       AND e.created_at>=? AND e.created_at<?)""",
+        parameters, 101,
+    )
     names = json.loads(os.environ.get("FEISHU_OPERATOR_NAMES", "{}"))
     recipients = json.loads(os.environ.get("FEISHU_ACTOR_OPEN_IDS", "{}"))
-    evidence, results = {}, []
-    for row in changes[:100]:
-        change = dict(row)
-        batch = change.pop("batch")
-        if batch not in evidence:
-            evidence[batch] = _batch_events(h.db, batch, names)
-        change["events"], change["operators"] = evidence[batch]
-        change["attribution"] = "unconfirmed"
-        change["review"] = _review_records(h.db, change["id"])
-        results.append(change)
+    results = _change_details(h.db, changes[:100], names)
     comments = []
     recipient = recipients.get(actor)
     if recipient:
@@ -360,6 +354,49 @@ def history(h, actor, workspace, start, end, document=None):
     return dict(status="feishu_history", start=start, end=end, changes=results,
                 comments=comments[:100], pending_events=pending,
                 truncated=len(changes) > 100 or len(comments) > 100)
+
+
+def recent_changes(h, actor, workspace):
+    if not _allowed(h, actor, workspace):
+        return None
+    documents = h.db.execute(
+        "SELECT id,title,url,revision FROM feishu_documents WHERE space=? ORDER BY title,id",
+        (workspace,),
+    ).fetchall()
+    pending = h.db.execute(
+        """SELECT count(*) FROM feishu_events e JOIN feishu_documents d ON d.id=e.document
+           WHERE d.space=? AND e.processed=0""",
+        (workspace,),
+    ).fetchone()[0]
+    rows = _change_rows(h.db, "d.space=?", (workspace,), 20)
+    names = json.loads(os.environ.get("FEISHU_OPERATOR_NAMES", "{}"))
+    return dict(documents=[dict(row) for row in documents], pending_events=pending,
+                changes=_change_details(h.db, rows, names))
+
+
+def _change_rows(db, scope, parameters, limit):
+    return db.execute(
+        """SELECT c.id,c.block_id,c.kind,c.before,c.after,d.url,d.title,d.id AS document,
+                  b.id AS batch,b.from_revision,b.to_revision,b.from_observed,b.to_observed
+           FROM feishu_changes c JOIN feishu_batches b ON b.id=c.batch
+           JOIN feishu_documents d ON d.id=b.document
+           WHERE """ + scope + " ORDER BY b.to_observed DESC,b.id DESC,c.id LIMIT ?",
+        (*parameters, limit),
+    ).fetchall()
+
+
+def _change_details(db, rows, names):
+    evidence, results = {}, []
+    for row in rows:
+        change = dict(row)
+        batch = change.pop("batch")
+        if batch not in evidence:
+            evidence[batch] = _batch_events(db, batch, names)
+        change["events"], change["operators"] = evidence[batch]
+        change["attribution"] = "unconfirmed"
+        change["review"] = _review_records(db, change["id"])
+        results.append(change)
+    return results
 
 
 def _operator_names(operators, names):

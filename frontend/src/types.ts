@@ -136,6 +136,26 @@ export interface TicketItem {
   reports?: { run_id: string; note: string; reported_at: string; reporter: string }[];
 }
 
+export interface FeishuChange {
+  id: number;
+  title: string;
+  url: string;
+  kind: 'added' | 'modified' | 'deleted';
+  before: string | null;
+  after: string | null;
+  from_revision: number;
+  to_revision: number;
+  to_observed: string;
+  operators: { display: string }[];
+  review: { candidate: number; state: RawCandidate['state'] }[];
+}
+
+export interface FeishuFeed {
+  documents: { id: string; title: string; url: string; revision: number }[];
+  changes: FeishuChange[];
+  pending_events: number;
+}
+
 export interface KnowledgeItem {
   ref: string;
   doc: string;

@@ -3,6 +3,7 @@ import { ArrowRight, FileUp, LockKeyhole, Scale, Ticket as TicketIcon } from 'lu
 import { api } from '../api'
 import type { AskResponse, MetaResponse, RawCandidate, RawSample, TicketItem } from '../types'
 import { Dialog, DocumentExcerpt, PageHeading } from './WorkbenchUi'
+import { FeishuChanges } from './FeishuChanges'
 import { chinaTime, clockInput, errorMessage, families, timestamp } from '../workbench'
 
 interface Props {
@@ -189,6 +190,12 @@ export function ReviewWorkbench({ actor, workspace, meta, mode, tickets, ticketE
     setCandidates(c.candidates)
   }
 
+  async function openFeishuCandidate(candidate: number) {
+    await load()
+    setSelected(candidate)
+    document.getElementById('rule-review-heading')?.focus()
+  }
+
   useEffect(() => {
     let live = true
     void Promise.all([api.getReviewSamples(), api.getReviewCandidates(actor, workspace)])
@@ -269,6 +276,8 @@ export function ReviewWorkbench({ actor, workspace, meta, mode, tickets, ticketE
     {error && <p className="notice danger" role="alert">{error}</p>}
     {notice && <p className="notice success" role="status">{notice}</p>}
     {!allowed && <p className="notice warning"><LockKeyhole size={15} /> 当前身份没有该项目的操作权限。</p>}
+    {allowed && <FeishuChanges actor={actor} workspace={workspace}
+      canBind={Boolean(info?.owner.includes(workspace))} onCandidate={openFeishuCandidate} />}
     <div className="review-grid">
       <section className="panel">
         <div className="panel-heading"><h2><FileUp size={17} />原始材料</h2></div>
@@ -305,7 +314,7 @@ export function ReviewWorkbench({ actor, workspace, meta, mode, tickets, ticketE
       </section>
 
       <section className="panel">
-        <div className="panel-heading"><h2><Scale size={17} />待核对的规则</h2><span className="muted">{candidates.length} 条</span></div>
+        <div className="panel-heading"><h2 id="rule-review-heading" tabIndex={-1}><Scale size={17} />待核对的规则</h2><span className="muted">{candidates.length} 条</span></div>
         <div className="panel-body form-stack">
           {loading ? <p className="muted">正在加载…</p> : !item ? <p className="notice neutral">导入材料后，此处会出现待复核候选。</p> : <>
             <label>审核候选<select value={item.id} onChange={(e) => setSelected(Number(e.target.value))}>
