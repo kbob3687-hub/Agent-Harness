@@ -36,6 +36,11 @@ CREATE TABLE IF NOT EXISTS runs(
 CREATE TABLE IF NOT EXISTS feedback(
   id INTEGER PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs, ticket INTEGER NOT NULL REFERENCES tickets
 );
+CREATE TABLE IF NOT EXISTS outdated_feedback(
+  run_id TEXT PRIMARY KEY REFERENCES runs, ticket INTEGER NOT NULL REFERENCES tickets,
+  as_of TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', reported_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS outdated_feedback_by_ticket ON outdated_feedback(ticket,as_of);
 CREATE TABLE IF NOT EXISTS raw_candidates(
   id INTEGER PRIMARY KEY, space TEXT NOT NULL, source TEXT NOT NULL, digest TEXT NOT NULL,
   start_offset INTEGER NOT NULL, end_offset INTEGER NOT NULL, quote TEXT NOT NULL,
@@ -43,4 +48,44 @@ CREATE TABLE IF NOT EXISTS raw_candidates(
   state TEXT NOT NULL DEFAULT 'pending', revision INTEGER NOT NULL DEFAULT 0,
   approval TEXT, approved_by TEXT, published_ref TEXT REFERENCES chunks(ref),
   UNIQUE(space,digest,start_offset,end_offset)
+);
+
+CREATE TABLE IF NOT EXISTS feishu_documents(
+  id TEXT PRIMARY KEY, space TEXT NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL,
+  revision INTEGER NOT NULL, observed_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS feishu_blocks(
+  document TEXT NOT NULL REFERENCES feishu_documents, block_id TEXT NOT NULL,
+  position INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(document,block_id)
+);
+CREATE TABLE IF NOT EXISTS feishu_batches(
+  id INTEGER PRIMARY KEY, document TEXT NOT NULL REFERENCES feishu_documents,
+  from_revision INTEGER NOT NULL, to_revision INTEGER NOT NULL,
+  from_observed TEXT NOT NULL, to_observed TEXT NOT NULL,
+  UNIQUE(document,to_revision)
+);
+CREATE TABLE IF NOT EXISTS feishu_changes(
+  id INTEGER PRIMARY KEY, batch INTEGER NOT NULL REFERENCES feishu_batches,
+  block_id TEXT NOT NULL, kind TEXT NOT NULL, before TEXT, after TEXT, context TEXT,
+  UNIQUE(batch,block_id)
+);
+CREATE TABLE IF NOT EXISTS feishu_events(
+  id TEXT PRIMARY KEY, document TEXT NOT NULL REFERENCES feishu_documents,
+  kind TEXT NOT NULL, created_at TEXT NOT NULL, operators TEXT NOT NULL,
+  comment TEXT, batch INTEGER REFERENCES feishu_batches,
+  processed INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0,
+  ready_at REAL NOT NULL, last_error TEXT
+);
+CREATE INDEX IF NOT EXISTS feishu_event_lookup ON feishu_events(document,created_at);
+CREATE INDEX IF NOT EXISTS feishu_event_queue ON feishu_events(processed,ready_at);
+CREATE INDEX IF NOT EXISTS feishu_event_batch ON feishu_events(batch);
+CREATE TABLE IF NOT EXISTS feishu_review_sources(
+  change_id INTEGER NOT NULL REFERENCES feishu_changes,
+  candidate INTEGER NOT NULL REFERENCES raw_candidates,
+  published_by TEXT, published_at TEXT, PRIMARY KEY(change_id,candidate)
+);
+CREATE TABLE IF NOT EXISTS feishu_bot_messages(
+  message_id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, question TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
+  ready_at REAL NOT NULL, last_error TEXT
 );

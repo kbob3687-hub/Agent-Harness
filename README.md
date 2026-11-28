@@ -60,7 +60,7 @@ agent-harness/
 
 | 层 | 当前实现 | 边界/说明 |
 |---|---|---|
-| 运行与命令 | Python 3.12、`argparse`、显式 Harness 流程 | CLI 是正式验收入口；Streamlit 尚未实现 |
+| 运行与命令 | Python 3.12、`argparse`、显式 Harness 流程 | CLI 是正式验收入口；Web 工作台通过 FastAPI 调用同一套逻辑 |
 | 存储 | SQLite、事务、FTS5、JSON/JSONL 测评记录 | 单机原型，不含服务端并发和备份运维 |
 | 检索 | Harness 模式按 ACL、目标项目及通用空间、知识快照和有效区间过滤，再做 BM25 + 本地 BGE 余弦召回，用 RRF 合并 | 使用当前候选让模型区分事项。已替代、未来生效或已到期条款正文不参与检索和送模 |
 | 规则治理 | 文档/条款原文锚点、项目、权限、签批、生效时点、替代关系、Owner 与发布快照 | 条款抽取适配当前合成资料，任意新格式需人工补解析和回归题 |
@@ -84,6 +84,10 @@ python -m agent_harness ask --actor dual --workspace qinghe --as-of 2026-11-22T1
 `ingest` 和日常问答默认使用根目录 `local.sqlite3`。可在子命令前加 `--db <路径>` 使用指定数据库。`--actor`、`--workspace` 是本地仿真身份，不构成生产认证。`--as-of` 必须显式指定带时区的业务时间；可用 `--release` 固定知识快照。接入清单和仿真材料位于 `补贴审批仿真包/`。
 
 默认问答使用 `auto`。需离线演示时，可显式加 `--mode template`。
+
+### Web 工作台
+
+React、Vite 和 Tailwind CSS 提供知识问答、接入与 Owner 审核、规则时间线和测评对照四个工作区。启动命令和青禾物料规则发布演示见 [前端运行说明](frontend/README.md)。
 
 ### 调用模型
 
@@ -183,6 +187,41 @@ python -m agent_harness ask --actor dual --workspace qinghe --as-of 2026-11-29T0
 
 默认 `auto` 答复的 `sources` 提供原文件名、SHA-256、原文和从零开始的字符区间 `[start,end)`。原始提议和 Owner 修订的正式规则分别保存，修订后的正式正文可能与原文摘录不同。要一键验证完整流程和 16 步治理回归，可运行 `python -m evaluation.verify_raw_publish --output runs/raw-publish-replay --prompt-key`。 [审核发布复测](runs/raw-publish-dev-02/审核发布复测.md)
 
+### 飞书文档变更
+
+1. 在飞书开放平台创建自建应用，为它开通文档读取和文件编辑事件权限。给应用授予演示文档的访问和订阅权限，或者使用具备该文档权限的用户凭据。长连接进程使用 `FEISHU_APP_ID` 和 `FEISHU_APP_SECRET`。文档读取和订阅需要使用用户身份时，另配 `FEISHU_USER_ACCESS_TOKEN`。
+2. 运行下方的长连接进程。在开发者后台选择「使用长连接接收事件」，添加文件编辑事件 `drive.file.edit_v1`，并发布已配置的应用版本。长连接接收无需公网回调地址。 [飞书事件订阅](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/event-subscription-guide/event-subscriptions) · [文件编辑事件](https://open.feishu.cn/document/server-docs/docs/drive-v1/event/list/file-edited)
+3. 启动 [Web 工作台](frontend/README.md)，切换到青禾负责人林岚，在「审核发布 → 飞书文档变更」绑定一份飞书新版文档。绑定时保存基线并订阅该文档。保持页面打开，再到飞书修改段落。接收进程按事件 ID 去重，只读取事件对应的文档，网页每 3 秒刷新已保存的 Diff。点击「送审此段」后，沿用现有核准和生效时点流程。
+
+```powershell
+python -m pip install -r requirements-feishu.txt
+python -m agent_harness ingest
+python -m agent_harness feishu-listen
+# 可在另一个终端查看或绑定，两边使用同一数据库和应用配置
+python -m agent_harness feishu-bind --actor q_owner --workspace qinghe --url https://YOUR_TENANT.feishu.cn/docx/YOUR_DOC_ID
+python -m agent_harness feishu-history --actor dual --workspace qinghe --document YOUR_DOC_ID --from 2026-11-28T12:00:00+08:00 --to 2026-11-28T18:00:00+08:00
+python -m agent_harness ask --actor dual --workspace qinghe --as-of 2026-11-29T10:00:00+08:00 "昨天下午青禾补贴通知谁改了哪一段？"
+```
+
+工作台和 CLI 默认共用仓库根目录的 `local.sqlite3`，也可以在两边设置同一个 `AGENT_HARNESS_DB`。通过工作台绑定文档时，启动 FastAPI 的终端也需要同一套飞书凭据。
+
+群聊问答复用同一个长连接。在飞书后台为应用添加「接收消息」事件 `im.message.receive_v1`，开通接收群聊 @机器人消息及以应用身份发送消息的权限，发布应用后把机器人加入测试群。启动接收进程前设置 `FEISHU_GROUP_ID` 为该群的 chat_id，机器人使用青禾项目和青禾执行身份，以离线模板回答并引用当前规则。未设置群 ID 时，首次收到群消息会在接收进程日志中显示群 ID，设置后重启接收进程即可。
+
+需要 HTTP 回调时，使用 `feishu-serve` 代替 `feishu-listen`，设置 `FEISHU_VERIFICATION_TOKEN`，并将公网 HTTPS 的 `POST /webhooks/feishu` 转发到默认本机地址 `127.0.0.1:8765`。飞书后台启用事件加密时，另设 `FEISHU_ENCRYPT_KEY` 并安装 `cryptography`。
+
+变更记录包含前后版本、段落 ID、前后原文、文档链接和飞书事件时间。事件携带的操作者显示为通知证据，段落归属与修改时间显示为未确认。可选的 `FEISHU_OPERATOR_NAMES` 是 ID 到显示名的 JSON 映射。评论和回复通知 `drive.notice.comment_add_v1` 按文档保存通知元数据，可用 `FEISHU_ACTOR_OPEN_IDS` 配置项目成员到飞书 Open ID 的 JSON 映射。查询只向匹配的通知接收人返回该讨论记录。按用户身份接收评论通知时，还需在飞书侧开通对应的用户云文档事件订阅。 [飞书事件订阅](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/event-subscription-guide/event-subscriptions) · [文档及块 API](https://open.feishu.cn/document/ukTMukTMukTM/uUDN04SN0QjL1QDN/docs) · [飞书官方 SDK 事件字段](https://github.com/larksuite/oapi-sdk-go/blob/v3_main/service/drive/v1/model.go)
+
+下列命令将需要更新规则的段落送审。可选的 `--extract` 仅将变化后的段落和相邻上下文发给抽取模型，并核对候选摘录位于变化后的段落中。演示中的变更 ID 和候选 ID 从上一条命令输出取得。
+
+```powershell
+python -m agent_harness feishu-stage --actor dual --change CHANGE_ID
+python -m agent_harness review-approve --actor q_owner --candidate CANDIDATE_ID --family kit --effective-from 2026-11-29T09:30:00+08:00 --amount 360 --unit 场 --rule-text "青禾普通场次的现场物料采购，每场上限 360 元。加急场次单独核准，本条不规定其金额。"
+python -m agent_harness review-publish --actor q_owner --candidate CANDIDATE_ID --revision 1
+python -m agent_harness ask --mode template --actor dual --workspace qinghe --as-of 2026-11-29T09:30:00+08:00 "今天每场能报多少？"
+```
+
+本地复验用 `python -m unittest tests.test_feishu -v`。测试通过 HTTP 投递模拟飞书回调，验证发布前仍回答 300 元，发布后从指定生效时刻起回答 360 元。
+
 ## 已完成的最小闭环
 
 | 环节 | 当前行为 | 可检查证据 |
@@ -236,7 +275,7 @@ python -m agent_harness ask --actor dual --workspace qinghe --as-of 2026-11-29T0
 | P1 · 12/04 | 冻结候选版本并做新一轮可复验评测 | 固定源码、模型配置与知识快照哈希；保留评测命令、逐题结果、trace、badcase 和运行摘要 | 已完成北辰、鹭洲新题盲测，结果见上文 |
 | P1 · 12/05 | 从干净数据库重放接入—问答—反馈—Owner 发布—时点切换—回归 | 新运行目录可从命令复现；检查旧快照、重复反馈/发布、权限隔离和工单终态 | 待办；已有闭环证据，需交付前再重放 |
 | P1 · 12/05–12/06 | 整理参赛交付文档 | 一份 Markdown 收录业务方案、架构、关键 Prompt/配置、仿真材料说明、运行记录、测评结果、限制、排期及 AI/本人贡献；于 12/06 23:59 前提交 | 待办 |
-| P2 · 有余量再做 | Streamlit 演示界面 | 复用当前 Python 服务展示项目选择、引用、trace 摘要和 Owner 待办；CLI 验收不依赖 UI | 未开始；不能阻塞 P0/P1 |
+| P2 · 演示界面 | React 工作台 | 复用 Python 服务展示问答取证、Owner 审核发布、规则时间线与测评 | 已实现，见前端运行说明 |
 | P2 · 新题盲测后 | 决定是否长期保留向量召回 | 固定治理与生成逻辑，对比限域 BM25 和混合检索的召回增益、答复覆盖及运行成本 | 已实现并完成开发对照，待盲测决定 |
 | P3 · 原型后 | 生产化身份认证、审计访问控制、并发与备份、真实文档接入治理 | 独立上线设计、威胁分析、权限审计和运维计划 | 本次 10 天原型不实现 |
 

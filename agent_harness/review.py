@@ -35,8 +35,12 @@ def import_artifact(h, trace, actor, workspace, source, artifact):
         or staged.get("source") != source.name
     ):
         raise ValueError("原文与抽取产物哈希或文件名不符")
+    return _import_claims(h, trace, actor, workspace, source.name, text, digest, staged["claims"])
+
+
+def _import_claims(h, trace, actor, workspace, source, text, digest, claims, feishu_change=None):
     ids = []
-    for item in staged["claims"]:
+    for item in claims:
         start, end, quote = item.get("start"), item.get("end"), item.get("quote")
         if not (
             type(start) is int
@@ -53,7 +57,7 @@ def import_artifact(h, trace, actor, workspace, source, artifact):
                VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(space,digest,start_offset,end_offset) DO NOTHING RETURNING id""",
             (
                 workspace,
-                source.name,
+                source,
                 digest,
                 start,
                 end,
@@ -67,7 +71,14 @@ def import_artifact(h, trace, actor, workspace, source, artifact):
                 "SELECT id FROM raw_candidates WHERE space=? AND digest=? AND start_offset=? AND end_offset=?",
                 (workspace, digest, start, end),
             ).fetchone()
-        ids.append(row["id"])
+        candidate = row["id"]
+        if feishu_change is not None:
+            h.db.execute(
+                """INSERT INTO feishu_review_sources(change_id,candidate) VALUES(?,?)
+                   ON CONFLICT(change_id,candidate) DO NOTHING""",
+                (feishu_change, candidate),
+            )
+        ids.append(candidate)
     trace.log("verified_import", candidate_ids=ids, source_sha256=digest)
     return trace.finish(h.db, status="imported", candidates=ids)
 
@@ -146,6 +157,10 @@ def approve(
     if row["state"] == "published":
         raise ValueError("已发布候选不可改写，请创建新候选")
     workspace = project or row["space"]
+    if workspace != row["space"] and h.db.execute(
+        "SELECT 1 FROM feishu_review_sources WHERE candidate=?", (candidate,)
+    ).fetchone():
+        raise ValueError("飞书候选只能发布到原文档绑定的项目")
     if not FAMILY.fullmatch(family):
         raise ValueError("事项编码仅使用小写英文字母")
     # Review supplies a full zoned timestamp even when extraction only found a date.
@@ -199,7 +214,7 @@ def approve(
 
 
 def publish(h, trace, actor, candidate, revision):
-    from .harness import tokens
+    from .harness import timestamp, tokens
 
     row = _owned_candidate(h, actor, candidate)
     if row is None:
@@ -251,6 +266,11 @@ def publish(h, trace, actor, candidate, revision):
         "UPDATE raw_candidates SET state='published',published_ref=? WHERE id=?",
         (ref, candidate),
     )
+    h.db.execute(
+        "UPDATE feishu_review_sources SET published_by=?,published_at=? WHERE candidate=?",
+        (actor, timestamp(), candidate),
+    )
+    h._resolve_outdated(trace, release)
     trace.log(
         "index_reviewed_rule",
         release=release,
@@ -272,15 +292,23 @@ def sources_for(db, refs):
             (ref,),
         ).fetchone()
         if row:
-            sources.append(
-                dict(
-                    ref=ref,
-                    source=row["source"],
-                    sha256=row["digest"],
-                    start=row["start_offset"],
-                    end=row["end_offset"],
-                    quote=row["quote"],
-                    approved_by=row["approved_by"],
-                )
+            source = dict(
+                ref=ref,
+                source=row["source"],
+                sha256=row["digest"],
+                start=row["start_offset"],
+                end=row["end_offset"],
+                quote=row["quote"],
+                approved_by=row["approved_by"],
             )
+            origins = db.execute(
+                """SELECT d.url,c.block_id,b.to_revision,s.published_by,s.published_at
+                   FROM raw_candidates r JOIN feishu_review_sources s ON s.candidate=r.id
+                   JOIN feishu_changes c ON c.id=s.change_id JOIN feishu_batches b ON b.id=c.batch
+                   JOIN feishu_documents d ON d.id=b.document WHERE r.published_ref=?""",
+                (ref,),
+            ).fetchall()
+            if origins:
+                source["feishu"] = [dict(origin) for origin in origins]
+            sources.append(source)
     return sources

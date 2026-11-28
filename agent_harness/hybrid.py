@@ -318,6 +318,10 @@ def ask(
     trace.log("scope", decision=scope_status, project=project)
 
     def answer(status, message, refs=(), renderer="local_template", **fields):
+        if status == "answer":
+            message = harness._with_outdated_notice(
+                trace, message, project, at, refs, fields
+            )
         sources = sources_for(harness.db, refs)
         if sources:
             fields["sources"] = sources
@@ -464,7 +468,11 @@ def ask(
                 status, refs = output["status"], output["citations"]
                 fields = {"family": topic["family"], "model_status": "accepted"}
                 if status == "answer":
-                    fields.update(amount=output.get("amount"), unit=output.get("unit"))
+                    fields.update(
+                        amount=output.get("amount"),
+                        unit=output.get("unit"),
+                        decisive_citations=[ref],
+                    )
                 if status == "need_evidence" and proposed == ref:
                     ticket, owner, decision = harness._ticket(
                         project,

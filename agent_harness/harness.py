@@ -22,7 +22,7 @@ ENGINE = "extractive-v1"
 TOPICS = {
     "meal": ("午餐", "午饭"),
     "ride": ("夜间返程", "打车", "打一辆车", "出租车", "拼车", "网约车"),
-    "kit": ("现场物料", "物料", "采购上限"),
+    "kit": ("现场物料", "物料", "采购上限", "每场能报多少"),
     "print": ("印刷", "取件"),
 }
 LABELS = {
@@ -73,6 +73,8 @@ def build_hash():
                 "grounded_model.py",
                 "tool_agent.py",
                 "review.py",
+                "feishu.py",
+                "feishu_webhook.py",
             )
         )
     )
@@ -180,6 +182,12 @@ class Harness:
 
         trace = Trace(actor, "review_publish", {"candidate": candidate, "revision": revision})
         return publish(self, trace, actor, candidate, revision)
+
+    def feishu_history(self, actor, workspace, start, end, document=None):
+        from .feishu import history
+
+        trace = Trace(actor, "feishu_history", dict(workspace=workspace, start=start, end=end, document=document))
+        return trace.finish(self.db, **history(self, actor, workspace, start, end, document))
 
     def doc_title(self, doc):
         if doc in self.docs:
@@ -532,6 +540,90 @@ class Harness:
         ).fetchone()
         return existing["id"], existing["owner"], "link_existing"
 
+    def _with_outdated_notice(self, trace, message, project, at, refs, fields):
+        decisive = fields.get("decisive_citations", refs)
+        if not decisive or not fields.get("family"):
+            return message
+        placeholders = ",".join("?" for _ in decisive)
+        ticket = self.db.execute(
+            f"""SELECT t.id FROM tickets t JOIN ticket_evidence e ON e.ticket=t.id
+                WHERE t.space=? AND t.family=? AND t.kind='outdated' AND t.status='open'
+                AND e.ref IN ({placeholders})
+                AND EXISTS (SELECT 1 FROM outdated_feedback f WHERE f.ticket=t.id AND f.as_of<=?)
+                ORDER BY t.id LIMIT 1""",
+            (project, fields["family"], *decisive, at),
+        ).fetchone()
+        if ticket:
+            fields["outdated_feedback_pending"] = True
+            trace.log("outdated_feedback_pending", ticket=ticket["id"])
+            return (
+                f"按该时点已发布的依据，{message.rstrip('。')}。"
+                "有成员反馈这条规则可能已过时，待负责人核实。"
+            )
+        return message
+
+    def _report_outdated(self, trace, run_id, source, note):
+        result = source["result"]
+        refs = sorted(set(result.get("decisive_citations", result.get("citations", []))))
+        if not refs:
+            raise ValueError("该回答没有可核对的规则依据")
+        space, family = result["space"], result["family"]
+        existing = self.db.execute(
+            """SELECT t.id,t.owner,t.status FROM outdated_feedback f
+               JOIN tickets t ON t.id=f.ticket WHERE f.run_id=?""",
+            (run_id,),
+        ).fetchone()
+        if existing and existing["status"] != "open":
+            return trace.finish(
+                self.db, status="ticket_closed", ticket=existing["id"], owner=existing["owner"]
+            )
+        ticket_id, owner, action = self._ticket(space, family, "outdated", " / ".join(refs))
+        self.db.executemany(
+            "INSERT OR IGNORE INTO ticket_evidence(ticket,ref) VALUES(?,?)",
+            [(ticket_id, ref) for ref in refs],
+        )
+        self.db.execute(
+            """INSERT INTO outdated_feedback(run_id,ticket,as_of,note,reported_at) VALUES(?,?,?,?,?)
+               ON CONFLICT(run_id) DO UPDATE SET note=excluded.note WHERE excluded.note<>''""",
+            (run_id, ticket_id, source["request"]["as_of"], note, timestamp()),
+        )
+        trace.log(
+            "outdated_feedback_saved", decision=action, ticket=ticket_id, evidence_ids=refs
+        )
+        return trace.finish(self.db, status="ticket_open", ticket=ticket_id, owner=owner)
+
+    def dismiss_outdated(self, actor, ticket_id):
+        trace = Trace(actor, "dismiss_outdated", {"ticket": ticket_id})
+        ticket = self.db.execute(
+            "SELECT space,status FROM tickets WHERE id=? AND kind='outdated'", (ticket_id,)
+        ).fetchone()
+        owners = self.m["actors"].get(actor, {}).get("owner", [])
+        if not ticket or ticket["space"] not in owners:
+            return trace.finish(
+                self.db, status="deny", answer="仅项目负责人可以处理这条反馈。"
+            )
+        if ticket["status"] == "resolved":
+            raise ValueError("该反馈已随新版规则处理")
+        self.db.execute("UPDATE tickets SET status='dismissed' WHERE id=?", (ticket_id,))
+        return trace.finish(self.db, status="dismissed", ticket=ticket_id)
+
+    def _resolve_outdated(self, trace, release):
+        rows = self.db.execute(
+            """UPDATE tickets AS t SET status='resolved',release_name=?
+               WHERE t.kind='outdated' AND t.status='open' AND EXISTS (
+                 SELECT 1 FROM ticket_evidence e JOIN chunks c ON c.replaces=e.ref
+                 JOIN docs d ON d.id=c.doc JOIN releases r ON r.seq=d.release_seq
+                 WHERE e.ticket=t.id AND r.name=? AND d.space=t.space AND c.family=t.family
+               ) RETURNING id""",
+            (release, release),
+        ).fetchall()
+        if rows:
+            trace.log(
+                "resolve_outdated_feedback",
+                tickets=sorted(row["id"] for row in rows),
+                release=release,
+            )
+
     def _baseline(self, trace, actor, workspace, snap, context, mode):
         members = self.m["actors"].get(actor, {}).get("member", [])
         if not members or (workspace and workspace not in members):
@@ -603,6 +695,12 @@ class Harness:
         history=(),
         continue_from=None,
     ):
+        from .feishu import answer_history, is_history_question
+
+        if mode not in ("bare", "rag") and is_history_question(question):
+            trace = Trace(actor, "ask", dict(question=question, workspace=workspace, as_of=as_of, mode=mode))
+            trace.log("feishu_history_lookup")
+            return trace.finish(self.db, **answer_history(self, actor, workspace, question, as_of))
         snap = self._release(release)
         at = instant(as_of)
         requested_at = at
@@ -667,6 +765,10 @@ class Harness:
         def answer(status, message, refs=(), renderer="local_template", **fields):
             if resumed and scope_status != "deny":
                 fields.update(as_of=at, release=snap["name"])
+            if status == "answer":
+                message = self._with_outdated_notice(
+                    tr, message, project, at, refs, fields
+                )
             tr.log("render", renderer=renderer, evidence_ids=list(refs))
             return tr.finish(
                 self.db,
@@ -957,7 +1059,7 @@ class Harness:
             **fields,
         )
 
-    def feedback(self, actor, run_id, proposal):
+    def feedback(self, actor, run_id, proposal="", kind="change_request"):
         tr = Trace(actor, "feedback", {"source_run": run_id})
         source = self.db.execute(
             "SELECT data FROM runs WHERE id=? AND actor=? AND operation='ask'",
@@ -965,11 +1067,14 @@ class Harness:
         ).fetchone()
         if not source:
             return tr.finish(self.db, status="deny", answer="当前无访问权限。")
-        result = json.loads(source["data"])["result"]
+        original = json.loads(source["data"])
+        result = original["result"]
         if result["status"] != "answer" or "family" not in result:
             raise ValueError("当前接口接受针对已答规则的改动建议")
         space, family = result["space"], result["family"]
         proposal = " ".join(proposal.split())
+        if kind == "outdated":
+            return self._report_outdated(tr, run_id, original, proposal)
         if not proposal:
             raise ValueError("请提供修改建议")
         ticket_id, owner, action = self._ticket(
@@ -1026,6 +1131,11 @@ class Harness:
         ).fetchone()
         if not supported:
             raise ValueError("签发单没有该工单对应的规则变更")
+        self._resolve_outdated(tr, release)
+        if ticket["kind"] == "outdated" and self.db.execute(
+            "SELECT status FROM tickets WHERE id=?", (ticket_id,)
+        ).fetchone()["status"] != "resolved":
+            raise ValueError("签发单没有替代反馈所指的规则版本")
         self.db.execute(
             "UPDATE tickets SET status='resolved',release_name=? WHERE id=?",
             (release, ticket_id),

@@ -30,6 +30,8 @@ def verify(output):
         db = Path(tmp) / "verify.db"
 
         def cli(*args):
+            if args[0] == "ask":
+                args = ("ask", "--mode", "template", *args[1:])
             proc = subprocess.run(
                 [sys.executable, "-m", "agent_harness", "--db", str(db), *args],
                 cwd=ROOT,
