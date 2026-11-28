@@ -4,10 +4,12 @@ import argparse
 from contextlib import closing
 from getpass import getpass
 import json
+import os
 from pathlib import Path
 import sqlite3
 
 from .harness import PACK, ROOT, Harness, encode, execute
+from .feishu import FeishuClient, bind, change_for_review, is_history_question, stage_review
 from .embeddings import BgeEmbedder
 from .grounded_model import GroundedChatModel
 from .model_client import ChatModel
@@ -46,6 +48,24 @@ def main():
     review_publish.add_argument("--actor", required=True)
     review_publish.add_argument("--candidate", required=True, type=int)
     review_publish.add_argument("--revision", required=True, type=int)
+    feishu_bind = sub.add_parser("feishu-bind", help="绑定授权的飞书文档并保存基线")
+    feishu_bind.add_argument("--actor", required=True)
+    feishu_bind.add_argument("--workspace", required=True)
+    feishu_bind.add_argument("--url", required=True)
+    feishu_serve = sub.add_parser("feishu-serve", help="接收飞书回调并计算段落变更")
+    feishu_serve.add_argument("--host", default="127.0.0.1")
+    feishu_serve.add_argument("--port", type=int, default=8765)
+    feishu_history = sub.add_parser("feishu-history", help="按项目、文档及时间范围查变更")
+    feishu_history.add_argument("--actor", required=True)
+    feishu_history.add_argument("--workspace", required=True)
+    feishu_history.add_argument("--document", help="飞书文档 ID 或链接")
+    feishu_history.add_argument("--from", dest="start", required=True)
+    feishu_history.add_argument("--to", dest="end", required=True)
+    feishu_stage = sub.add_parser("feishu-stage", help="将变动段落送入现有审核流程")
+    feishu_stage.add_argument("--actor", required=True)
+    feishu_stage.add_argument("--change", required=True, type=int)
+    feishu_stage.add_argument("--extract", action="store_true", help="用模型从该段落抽取候选")
+    feishu_stage.add_argument("--prompt-key", action="store_true")
     ask = sub.add_parser("ask")
     ask.add_argument("--actor", required=True)
     ask.add_argument("--workspace")
@@ -77,8 +97,34 @@ def main():
         with closing(ExtractionModel.connect(key)) as model:
             print(encode(stage_sources(projects=projects, model=model, **args)))
         return
+    if command in ("feishu-bind", "feishu-serve"):
+        client = FeishuClient(os.environ.get("FEISHU_APP_ID"), os.environ.get("FEISHU_APP_SECRET"),
+                              os.environ.get("FEISHU_USER_ACCESS_TOKEN"))
     with closing(sqlite3.connect(database, timeout=10)) as db:
         h = Harness(db)
+        if command == "feishu-bind":
+            print(encode(bind(h, client=client, **args)))
+            return
+        if command == "feishu-serve":
+            from .feishu_webhook import serve
+
+            serve((args["host"], args["port"]), database, client,
+                  os.environ.get("FEISHU_VERIFICATION_TOKEN"), os.environ.get("FEISHU_ENCRYPT_KEY"),
+                  os.environ.get("FEISHU_APP_ID"))
+            return
+        if command == "feishu-stage":
+            row = change_for_review(h, args["actor"], args["change"])
+            if row is None:
+                print(encode({"status": "deny"}))
+                return
+            if args["extract"]:
+                key = getpass("DeepSeek API key: ") if args["prompt_key"] else None
+                with closing(ExtractionModel.connect(key)) as model:
+                    trace = stage_review(h, args["actor"], row, model)
+            else:
+                trace = stage_review(h, args["actor"], row)
+            print(encode({"run_id": trace["run_id"], **trace["result"]}))
+            return
         if command == "trace":
             run_id = args["run_id"]
             rows = (
@@ -89,7 +135,10 @@ def main():
             for row in rows:
                 print(row["data"])
             return
-        if command == "ask" and args["mode"] != "template":
+        offline_history = (
+            command == "ask" and args["mode"] not in ("bare", "rag") and is_history_question(args["question"])
+        )
+        if command == "ask" and args["mode"] != "template" and not offline_history:
             hybrid_mode = args["mode"] in ("harness", "hybrid")
             if args["mode"] in ("auto", "tool_agent"):
                 adapter = ToolCallingChatModel

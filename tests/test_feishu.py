@@ -1,0 +1,269 @@
+"""Verify Feishu callbacks, paragraph evidence and business-date publication."""
+
+from base64 import b64encode
+from contextlib import closing
+from datetime import datetime
+from hashlib import sha256
+from http.client import HTTPConnection
+import json
+from pathlib import Path
+import sqlite3
+from tempfile import TemporaryDirectory
+from threading import Event, Thread
+import unittest
+from unittest.mock import patch
+
+from agent_harness.feishu import (
+    COMMENT, EDIT, FeishuClient, FeishuError, bind, change_for_review, enqueue,
+    process_next, stage_review,
+)
+from agent_harness.feishu_webhook import PATH, create_server, verify_callback
+from agent_harness.harness import Harness, execute, instant
+
+
+URL = "https://demo.feishu.cn/docx/qinghe_doc"
+BEFORE = "青禾普通场次的现场物料采购，每场上限 300 元。加急场次单独核准，本条不规定其金额。"
+AFTER = BEFORE.replace("300", "360")
+EFFECTIVE = "2026-11-29T09:30:00+08:00"
+QUESTION = "今天每场能报多少？"
+
+
+def event(event_id, *, kind=EDIT, at="2026-11-28T15:00:00+08:00", doc="qinghe_doc",
+          who=("ou_lin", "ou_zhou")):
+    timestamp = str(int(datetime.fromisoformat(at).timestamp() * 1000))
+    header = dict(event_id=event_id, event_type=kind, create_time=timestamp, token="secret")
+    body = dict(file_type="docx", file_token=doc)
+    if kind == COMMENT:
+        body = dict(
+            comment_id="comment-1", reply_id="reply-1", visibility="partial",
+            notice_meta=dict(body, from_user_id={"open_id": "ou_lin"},
+                             to_user_id={"open_id": "ou_zhou"}, notice_type="add_reply"),
+        )
+    else:
+        body["operator_id_list"] = [{"open_id": value} for value in who]
+    return {"schema": "2.0", "header": header, "event": body}
+
+
+class DemoClient:
+    def __init__(self):
+        self.revision = 1
+        self.observed = instant("2026-11-28T14:00:00+08:00")
+        self.blocks = {"heading": "青禾补贴通知", "kit": BEFORE, "old": "旧段落"}
+        self.calls = []
+        self.fail = False
+
+    def snapshot(self, document, since=None):
+        self.calls.append(("snapshot", document, since))
+        if self.fail:
+            raise FeishuError("temporary")
+        return self.revision, "青禾补贴通知", self.observed, None if self.revision == since else self.blocks
+
+    def subscribe(self, document):
+        self.calls.append(("subscribe", document))
+
+    def edit(self, *, revision=2, observed="2026-11-28T15:01:00+08:00"):
+        self.revision = revision
+        self.observed = instant(observed)
+        self.blocks = {"heading": "青禾补贴通知", "kit": AFTER, "new": "新增段落"}
+
+
+class FeishuFlowTests(unittest.TestCase):
+    def setUp(self):
+        directory = self.enterContext(TemporaryDirectory())
+        self.database = Path(directory) / "test.sqlite"
+        self.db = self.enterContext(closing(sqlite3.connect(self.database)))
+        self.harness = Harness(self.db)
+        self.run_command("ingest")
+        self.client = DemoClient()
+        self.assertEqual(bind(self.harness, "q_owner", "qinghe", URL, self.client)["revision"], 1)
+        self.enterContext(patch.dict("os.environ", {
+            "FEISHU_OPERATOR_NAMES": '{"ou_lin":"林岚","ou_zhou":"周宁"}',
+            "FEISHU_ACTOR_OPEN_IDS": '{"dual":"ou_zhou"}',
+        }))
+
+    def run_command(self, command, **args):
+        return execute(self.db, self.harness, command, **args)["result"]
+
+    def ask(self, question, at, actor="dual", mode="template"):
+        return self.run_command("ask", actor=actor, workspace="qinghe", as_of=at,
+                                question=question, mode=mode)
+
+    def drain(self):
+        with self.db:
+            self.db.execute("UPDATE feishu_events SET ready_at=0 WHERE processed=0")
+        return process_next(self.db, self.client)
+
+    def start_receiver(self):
+        notify = Event()
+        server = create_server(("127.0.0.1", 0), self.database, notify, "secret")
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join, 2)
+        self.addCleanup(server.shutdown)
+        return server.server_port, notify
+
+    def post(self, port, payload, path=PATH):
+        with closing(HTTPConnection("127.0.0.1", port, timeout=2)) as conn:
+            conn.request("POST", path, json.dumps(payload))
+            with conn.getresponse() as response:
+                return response.status, json.load(response)
+
+    def test_qinghe_callback_to_publication_and_business_switch(self):
+        port, notify = self.start_receiver()
+        self.assertEqual(self.post(port, dict(type="url_verification", token="secret", challenge="check")),
+                         (200, {"challenge": "check"}))
+        self.client.edit()
+        callback = event("edit-1")
+        self.assertEqual(self.post(port, callback), (200, {}))
+        self.assertTrue(notify.is_set())
+        self.assertEqual(self.post(port, callback), (200, {}))
+        self.assertEqual(self.post(port, event("comment-1", kind=COMMENT)), (200, {}))
+        self.assertEqual(self.ask(QUESTION, EFFECTIVE)["amount"], 300)
+        self.assertTrue(self.drain())
+        self.assertFalse(self.drain())
+        self.assertEqual(self.client.calls, [
+            ("snapshot", "qinghe_doc", None), ("subscribe", "qinghe_doc"),
+            ("snapshot", "qinghe_doc", 1),
+        ])
+        question = "昨天下午青禾补贴通知谁改了哪一段？"
+        history = self.ask(question, "2026-11-29T10:00:00+08:00", mode="auto")
+        self.assertEqual({item["kind"] for item in history["changes"]}, {"modified", "added", "deleted"})
+        changed = next(item for item in history["changes"] if item["block_id"] == "kit")
+        self.assertEqual((changed["before"], changed["after"], changed["url"]), (BEFORE, AFTER, URL))
+        self.assertEqual(changed["attribution"], "unconfirmed")
+        self.assertEqual([op["display"] for op in changed["operators"]], ["林岚", "周宁"])
+        self.assertEqual([e["event_id"] for e in changed["events"]], ["edit-1"])
+        self.assertEqual(history["comments"][0]["comment"]["comment_id"], "comment-1")
+        self.assertEqual(self.ask(question, EFFECTIVE, actor="q_reader")["comments"], [])
+        self.assertEqual(self.ask(question, EFFECTIVE, actor="y_reader")["status"], "deny")
+        self.assertEqual(self.ask(QUESTION, EFFECTIVE)["amount"], 300)
+
+        class Extractor:
+            def extract(self, text, projects):
+                if text != f"青禾补贴通知\n\n{AFTER}" or set(projects) != {"qinghe"}:
+                    raise AssertionError("抽取收到非变更段落内容")
+                return {"claims": [{"quote": AFTER, "project": "qinghe"},
+                                   {"quote": "青禾补贴通知", "project": "qinghe"}]}, {}
+
+        self.assertIsNone(change_for_review(self.harness, "y_reader", changed["id"]))
+        row = change_for_review(self.harness, "dual", changed["id"])
+        candidate, = stage_review(self.harness, "dual", row, Extractor())["result"]["candidates"]
+        self.assertEqual(stage_review(self.harness, "dual", row)["result"]["candidates"], [candidate])
+        approval = dict(candidate=candidate, family="kit", effective_from=EFFECTIVE,
+                        rule_text=AFTER, amount=360, unit="场")
+        self.assertEqual(self.run_command("review_approve", actor="dual", **approval)["status"], "deny")
+        approved = self.run_command("review_approve", actor="q_owner", **approval)
+        self.assertEqual(approved["replaces"], "Q01#kit")
+        self.assertEqual(self.ask(QUESTION, EFFECTIVE)["amount"], 300)
+        publish = dict(candidate=candidate, revision=approved["revision"])
+        self.assertEqual(self.run_command("review_publish", actor="y_owner", **publish)["status"], "deny")
+        self.assertEqual(self.run_command("review_publish", actor="q_owner", **publish)["status"], "published")
+        self.assertEqual(self.ask(QUESTION, "2026-11-29T09:29:59+08:00")["amount"], 300)
+        self.assertEqual(self.ask(QUESTION, EFFECTIVE)["amount"], 360)
+        updated = self.ask(question, EFFECTIVE)
+        review = next(item for item in updated["changes"] if item["block_id"] == "kit")["review"][0]
+        self.assertEqual(review["published_by"], "q_owner")
+        self.assertEqual(review["effective_from"], instant(EFFECTIVE))
+
+    def test_retry_late_events_and_time_and_document_filters(self):
+        port, _ = self.start_receiver()
+        bad = event("bad")
+        bad["header"]["token"] = "wrong"
+        self.assertEqual(self.post(port, bad)[0], 403)
+        self.assertEqual(self.post(port, event("edit-foreign", doc="unknown"))[0], 200)
+        self.assertTrue(enqueue(self.db, event("edit-1", who=("ou_lin",))))
+        self.client.fail = True
+        self.assertTrue(self.drain())
+        row = self.db.execute("SELECT * FROM feishu_events").fetchone()
+        self.assertEqual((row["processed"], row["attempts"], row["last_error"]), (0, 1, "temporary"))
+        self.assertEqual(self.db.execute("SELECT count(*) FROM feishu_changes").fetchone()[0], 0)
+        self.client.fail = False
+        self.client.edit()
+        self.assertTrue(self.drain())
+        self.assertTrue(enqueue(self.db, event("edit-late", at="2026-11-28T14:59:00+08:00", who=("ou_zhou",))))
+        self.assertTrue(self.drain())
+        filters = dict(actor="dual", workspace="qinghe", document=URL,
+                       start="2026-11-28T14:58:00+08:00", end="2026-11-28T15:00:00+08:00")
+        found = self.run_command("feishu_history", **filters)["changes"]
+        self.assertEqual(len(found), 3)
+        self.assertEqual([op["display"] for op in found[0]["operators"]], ["周宁", "林岚"])
+        self.assertEqual(self.run_command("feishu_history", **dict(filters, document="unknown"))["changes"], [])
+        self.assertEqual(self.db.execute("SELECT count(*) FROM feishu_batches").fetchone()[0], 1)
+
+    def test_failed_diff_write_preserves_baseline_and_pending_event(self):
+        self.client.edit()
+        self.assertTrue(enqueue(self.db, event("edit-transaction")))
+        with self.db:
+            self.db.execute(
+                """CREATE TRIGGER fail_feishu_diff BEFORE INSERT ON feishu_changes
+                   BEGIN SELECT RAISE(ABORT,'test rollback'); END"""
+            )
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "test rollback"):
+            self.drain()
+        self.assertEqual(self.db.execute("SELECT revision FROM feishu_documents").fetchone()[0], 1)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM feishu_batches").fetchone()[0], 0)
+        self.assertEqual(self.db.execute("SELECT processed FROM feishu_events").fetchone()[0], 0)
+        self.db.execute("DROP TRIGGER fail_feishu_diff")
+        self.assertTrue(self.drain())
+        self.assertEqual(self.db.execute("SELECT count(*) FROM feishu_changes").fetchone()[0], 3)
+
+
+class FeishuClientTests(unittest.TestCase):
+    def test_blocks_are_paged_at_one_revision_and_text_runs_are_joined(self):
+        client = FeishuClient(None, None, "access-token")
+
+        def request(path, *, query=None, token=None):
+            self.assertEqual(token, "access-token")
+            if not path.endswith("/blocks"):
+                return {"data": {"document": {"revision_id": 7, "title": "补贴通知"}}}
+            self.assertEqual(query["document_revision_id"], 7)
+            if query.get("page_token") is None:
+                return {"data": {"items": [{"block_id": "root", "page": {}}, {
+                    "block_id": "rule", "text": {"elements": [
+                        {"text_run": {"content": "每场上限 "}}, {"text_run": {"content": "300 元。"}},
+                    ]},
+                }], "has_more": True, "page_token": "next"}}
+            self.assertEqual(query["page_token"], "next")
+            return {"data": {"items": [{"block_id": "heading", "heading1": {
+                "elements": [{"text_run": {"content": "现场物料"}}],
+            }}], "has_more": False}}
+
+        with patch.object(client, "_request", side_effect=request) as mock:
+            revision, _, _, blocks = client.snapshot("demo")
+            self.assertEqual(revision, 7)
+            self.assertEqual(blocks, {"rule": "每场上限 300 元。", "heading": "现场物料"})
+            self.assertEqual(mock.call_count, 3)
+            self.assertIsNone(client.snapshot("demo", since=7)[3])
+            self.assertEqual(mock.call_count, 4)
+
+    def test_encrypted_callback_verifies_signature_and_token(self):
+        try:
+            from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+            from cryptography.hazmat.primitives.padding import PKCS7
+        except ImportError:
+            self.skipTest("cryptography is optional for encrypted callbacks")
+        key = "test-encrypt-key"
+        iv = bytes(range(16))
+        payload = event("signed-edit")
+        payload["header"]["app_id"] = "cli_test"
+        encryptor = Cipher(algorithms.AES(sha256(key.encode()).digest()), modes.CBC(iv)).encryptor()
+        pad = PKCS7(128).padder()
+        ciphertext = encryptor.update(pad.update(json.dumps(payload).encode()) + pad.finalize())
+        encoded = b64encode(iv + ciphertext + encryptor.finalize()).decode()
+        raw = json.dumps({"encrypt": encoded}).encode()
+        stamp, nonce = "12345", "abc"
+        headers = {
+            "X-Lark-Request-Timestamp": stamp,
+            "X-Lark-Request-Nonce": nonce,
+            "X-Lark-Signature": sha256((stamp + nonce + key).encode() + raw).hexdigest(),
+        }
+        self.assertEqual(verify_callback(raw, headers, "secret", key, "cli_test"), (payload, None))
+        with self.assertRaises(PermissionError):
+            verify_callback(raw, headers, "wrong", key, "cli_test")
+        with self.assertRaises(PermissionError):
+            verify_callback(raw, dict(headers, **{"X-Lark-Signature": "wrong"}), "secret", key)
+
+
+if __name__ == "__main__":
+    unittest.main()

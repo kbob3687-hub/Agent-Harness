@@ -183,6 +183,34 @@ python -m agent_harness ask --actor dual --workspace qinghe --as-of 2026-11-29T0
 
 默认 `auto` 答复的 `sources` 提供原文件名、SHA-256、原文和从零开始的字符区间 `[start,end)`。原始提议和 Owner 修订的正式规则分别保存，修订后的正式正文可能与原文摘录不同。要一键验证完整流程和 16 步治理回归，可运行 `python -m evaluation.verify_raw_publish --output runs/raw-publish-replay --prompt-key`。 [审核发布复测](runs/raw-publish-dev-02/审核发布复测.md)
 
+### 飞书文档变更
+
+1. 在飞书开放平台配置 Webhook 和编辑事件 `drive.file.edit_v1`，授权应用或用户读取并订阅青禾新版文档。接收进程默认监听本机 `127.0.0.1:8765`，将外部 HTTPS 的 `POST /webhooks/feishu` 转发到该地址。
+2. 设置 `FEISHU_APP_ID`、`FEISHU_APP_SECRET` 和 `FEISHU_VERIFICATION_TOKEN`。使用用户身份时，通过 `FEISHU_USER_ACCESS_TOKEN` 提供有效凭据。飞书后台启用事件加密时，另设 `FEISHU_ENCRYPT_KEY` 并安装 `cryptography`。
+3. 启动接收进程，绑定文档链接，再到飞书编辑上限。绑定时保存基线并调用文档订阅接口。接收进程先按事件 ID 持久化，后台只读取事件对应的文档。块分页固定在同一个飞书版本。
+
+```powershell
+python -m agent_harness ingest
+python -m agent_harness feishu-serve
+# 以下命令在另一个终端运行，两边使用同一数据库
+python -m agent_harness feishu-bind --actor q_owner --workspace qinghe --url https://YOUR_TENANT.feishu.cn/docx/YOUR_DOC_ID
+python -m agent_harness feishu-history --actor dual --workspace qinghe --document YOUR_DOC_ID --from 2026-11-28T12:00:00+08:00 --to 2026-11-28T18:00:00+08:00
+python -m agent_harness ask --actor dual --workspace qinghe --as-of 2026-11-29T10:00:00+08:00 "昨天下午青禾补贴通知谁改了哪一段？"
+```
+
+变更记录包含前后版本、段落 ID、前后原文、文档链接和飞书事件时间。事件携带的操作者显示为通知证据，段落归属与修改时间显示为未确认。可选的 `FEISHU_OPERATOR_NAMES` 是 ID 到显示名的 JSON 映射。评论和回复通知 `drive.notice.comment_add_v1` 按文档保存通知元数据，可用 `FEISHU_ACTOR_OPEN_IDS` 配置项目成员到飞书 Open ID 的 JSON 映射。查询只向匹配的通知接收人返回该讨论记录。按用户身份接收评论通知时，还需在飞书侧开通对应的用户云文档事件订阅。 [飞书事件订阅](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/event-subscription-guide/event-subscriptions) · [文档及块 API](https://open.feishu.cn/document/ukTMukTMukTM/uUDN04SN0QjL1QDN/docs) · [飞书官方 SDK 事件字段](https://github.com/larksuite/oapi-sdk-go/blob/v3_main/service/drive/v1/model.go)
+
+下列命令将需要更新规则的段落送审。可选的 `--extract` 仅将变化后的段落和相邻上下文发给抽取模型，并核对候选摘录位于变化后的段落中。演示中的变更 ID 和候选 ID 从上一条命令输出取得。
+
+```powershell
+python -m agent_harness feishu-stage --actor dual --change CHANGE_ID
+python -m agent_harness review-approve --actor q_owner --candidate CANDIDATE_ID --family kit --effective-from 2026-11-29T09:30:00+08:00 --amount 360 --unit 场 --rule-text "青禾普通场次的现场物料采购，每场上限 360 元。加急场次单独核准，本条不规定其金额。"
+python -m agent_harness review-publish --actor q_owner --candidate CANDIDATE_ID --revision 1
+python -m agent_harness ask --mode template --actor dual --workspace qinghe --as-of 2026-11-29T09:30:00+08:00 "今天每场能报多少？"
+```
+
+本地复验用 `python -m unittest tests.test_feishu -v`。测试通过 HTTP 投递模拟飞书回调，验证发布前仍回答 300 元，发布后从指定生效时刻起回答 360 元。
+
 ## 已完成的最小闭环
 
 | 环节 | 当前行为 | 可检查证据 |
