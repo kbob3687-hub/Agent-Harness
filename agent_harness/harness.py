@@ -12,6 +12,7 @@ from uuid import uuid4
 
 from .followup import recognize
 from . import hybrid
+from .source_authority import source_authority
 
 PACKAGE = Path(__file__).resolve().parent
 ROOT = PACKAGE.parent
@@ -158,6 +159,13 @@ class Harness:
         self.manifest_hash = sha(raw)
         self.m = json.loads(raw)
         self.docs = {d["id"]: d for d in self.m["documents"]}
+        projects_path = pack / "config/feishu_projects.json"
+        if projects_path.is_file():
+            projects = json.loads(projects_path.read_text("utf-8"))
+            self.m["spaces"].update(projects["spaces"])
+            self.m["actors"].update(projects["actors"])
+            for actor, spaces in projects["memberships"].items():
+                self.m["actors"][actor]["member"].extend(spaces)
         self._backfill_print_limits()
         with self.db:
             hybrid.index_windows(self.db, TZ, instant)
@@ -414,10 +422,11 @@ class Harness:
         ).fetchall()
 
     def _evidence(self, row):
-        return {
+        evidence = {
             key: row[key]
             for key in ("ref", "space", "source_type", "recorded_on", "body")
         }
+        return {**evidence, **source_authority(row["source_type"])}
 
     def _source_lookup(self, trace, actor, workspace, snap, term, group_refs):
         project, scope_status = self._scope(actor, workspace, term)
@@ -758,7 +767,7 @@ class Harness:
             return self._baseline(tr, actor, workspace, snap, context, mode)
         if mode in ("auto", "hybrid", "scoped_bm25", "tool_agent"):
             return hybrid.ask(
-                self, tr, snap, actor, workspace, question, at, mode, continue_from, UNITS
+                self, tr, snap, actor, workspace, question, at, mode, continue_from, UNITS, group_refs
             )
 
         topics = [

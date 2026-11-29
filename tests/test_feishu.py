@@ -6,6 +6,7 @@ from datetime import datetime
 from hashlib import sha256
 from http.client import HTTPConnection
 import json
+import re
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
@@ -14,13 +15,13 @@ import unittest
 from unittest.mock import patch
 
 from agent_harness.feishu import (
-    COMMENT, EDIT, FeishuClient, FeishuError, bind, change_for_review, enqueue,
+    COMMENT, EDIT, FeishuClient, FeishuError, bind, change_for_review, classify_baseline, enqueue,
     process_next, recent_changes, stage_review,
 )
 from agent_harness.feishu_webhook import PATH, _socket_dispatcher, create_server, verify_callback
 from agent_harness.feishu_bot import UNAVAILABLE, enqueue_message, group_answer, process_message
 from agent_harness.feishu_rules import approve_from_card, send_due_cards, stage_changes
-from agent_harness.harness import Harness, execute, instant
+from agent_harness.harness import Harness, execute, instant, tokens
 
 
 URL = "https://demo.feishu.cn/docx/qinghe_doc"
@@ -69,6 +70,48 @@ class DemoClient:
         self.blocks = {"heading": "青禾补贴通知", "kit": AFTER, "new": "新增段落"}
 
 
+class GroupModel:
+    """Deterministic provider for transport, review and publication integration tests."""
+    def close(self):
+        pass
+
+    @staticmethod
+    def _summary(row):
+        body = row["body"]
+        amount = int(re.search(r"(\d+)\s*元", body)[1])
+        unit = "车" if "停车费" in body else "场"
+        return dict(status="answer", answer=f"上限为 {amount} 元/{unit}。", topic_ref=row["ref"],
+                    citations=[row["ref"]], quotes=[dict(ref=row["ref"], quote=body)],
+                    amount=amount, unit=unit)
+
+    def generate(self, trace, context, evidence):
+        parking = "停车费" in context["question"]
+        row = next((row for row in evidence if ("停车费" in row["body"] if parking
+                                                else row["ref"].endswith("#kit"))), None)
+        if row is None:
+            return dict(status="need_evidence", answer="依据不足。", citations=[]), None
+        return self._summary(row), None
+
+    def next_turn(self, trace, messages, evidence_ids, tools_enabled):
+        context = json.loads(messages[1]["content"])
+        question = context["question"]
+        if tools_enabled in ("search_docs", "supplement_search"):
+            name, args = tools_enabled, {"query": question}
+        elif messages[-1]["role"] == "tool" and "body" in (row := json.loads(messages[-1]["content"])):
+            return self._summary(row), [], None
+        else:
+            clues = (json.loads(messages[-1]["content"]).get("clues", [])
+                     if messages[-1]["role"] == "tool" else context["initial_clues"])
+            target = next((c for c in clues if ("停车费" in c["snippet"] if "停车费" in question
+                                                else c["ref"].endswith("#kit"))), None)
+            if not target:
+                return dict(status="need_evidence", answer="依据不足。", citations=[]), [], None
+            name, args = "read_clause_context", {"ref": target["ref"]}
+        calls = [dict(id="call", type="function", function=dict(name=name, arguments=json.dumps(args)))]
+        trace.log("model_output", tool_calls=calls)
+        return None, calls, None
+
+
 class FeishuFlowTests(unittest.TestCase):
     def setUp(self):
         directory = self.enterContext(TemporaryDirectory())
@@ -76,6 +119,8 @@ class FeishuFlowTests(unittest.TestCase):
         self.db = self.enterContext(closing(sqlite3.connect(self.database)))
         self.harness = Harness(self.db)
         self.run_command("ingest")
+        self.enterContext(patch.dict("os.environ", {"FEISHU_GROUP_API_KEY": "unit-test"}))
+        self.enterContext(patch("agent_harness.feishu_bot.ToolCallingChatModel.connect", side_effect=lambda _: GroupModel()))
         self.client = DemoClient()
         self.assertEqual(bind(self.harness, "q_owner", "qinghe", URL, self.client)["revision"], 1)
         self.enterContext(patch.dict("os.environ", {
@@ -89,6 +134,44 @@ class FeishuFlowTests(unittest.TestCase):
     def ask(self, question, at, actor="dual", mode="template"):
         return self.run_command("ask", actor=actor, workspace="qinghe", as_of=at,
                                 question=question, mode=mode)
+
+    def test_binding_indexes_initial_text_once_and_preserves_scope(self):
+        from agent_harness.feishu_bot import group_answer
+
+        first = bind(self.harness, "q_owner", "qinghe", URL, self.client)
+        second = bind(self.harness, "q_owner", "qinghe", URL, self.client)
+        self.assertEqual(first, second)
+        self.assertEqual(first["indexed_blocks"], 3)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM feishu_indexed_sources").fetchone()[0], 1)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM feishu_changes").fetchone()[0], 0)
+        question = "查原文：旧段落"
+        fields = dict(workspace="qinghe", as_of="2026-11-22T10:00:00+08:00", question=question)
+        answer = self.run_command("ask", actor="q_reader", **fields)
+        self.assertTrue(answer["reference_only"])
+        self.assertIn("旧段落", answer["answer"])
+        self.assertEqual(self.run_command("ask", actor="y_reader", **fields)["status"], "deny")
+        self.assertEqual(self.run_command("ask", actor="q_reader", release="R0", **fields)["citations"], [])
+        with patch.dict("os.environ", {"FEISHU_GROUP_SHARED_DOCS": "Q01"}):
+            self.assertNotIn("旧段落", group_answer(self.harness, question)["answer"])
+        with patch.dict("os.environ", {"FEISHU_GROUP_SHARED_DOCS": "docx:qinghe_doc"}):
+            result = group_answer(self.harness, question)
+            self.assertTrue(result["reference_only"])
+            self.assertEqual(result["citations"][0]["url"], URL)
+
+    def test_rebind_indexes_legacy_baseline_even_if_subscription_fails(self):
+        doc = "old_doc"
+        url = "https://example.feishu.cn/docx/" + doc
+        with self.db:
+            self.db.execute("INSERT INTO feishu_documents VALUES(?,?,?,?,?,?)",
+                            (doc, "qinghe", "旧绑定文档", url, 12, self.client.observed))
+            self.db.execute("INSERT INTO feishu_blocks VALUES(?,?,?,?)",
+                            (doc, "saved", 0, "旧绑定中已存的北门交接"))
+        with patch.object(self.client, "subscribe", side_effect=FeishuError("missing scope")):
+            result = bind(self.harness, "q_owner", "qinghe", url, self.client)
+        self.assertEqual(result["indexed_blocks"], 1)
+        self.assertFalse(result["subscribed"])
+        self.assertIn("旧绑定中已存的北门交接",
+                      self.ask("查原文：北门交接", self.client.observed)["answer"])
 
     def drain(self):
         with self.db:
@@ -228,7 +311,6 @@ class FeishuFlowTests(unittest.TestCase):
             response = dispatcher.do_without_validation(json.dumps(action).encode())
         self.assertEqual(response.toast.type, "success")
         self.assertEqual(response.card.type, "raw")
-
     def test_group_question_uses_authorized_project_and_deduplicates(self):
         try:
             from fastapi.testclient import TestClient
@@ -286,8 +368,8 @@ class FeishuFlowTests(unittest.TestCase):
         client.reply_card.assert_called_once()
         message_id, card = client.reply_card.call_args.args
         self.assertEqual(message_id, "om_test")
-        self.assertIn("300", card["header"]["title"]["content"])
-        self.assertIn("适用时间", card["elements"][1]["text"]["content"])
+        self.assertIn("**300 元/场**", card["elements"][1]["text"]["content"])
+        self.assertIn("适用时间", card["elements"][0]["text"]["content"])
         self.assertIn("青禾线下活动执行手册", card["elements"][2]["text"]["content"])
         self.assertNotIn("Q01#kit", json.dumps(card, ensure_ascii=False))
         self.assertNotIn(URL, json.dumps(card, ensure_ascii=False))
@@ -305,20 +387,22 @@ class FeishuFlowTests(unittest.TestCase):
         self.run_command("review_publish", actor="q_owner", candidate=candidate, revision=approved["revision"])
         self.assertEqual(api.post("/api/ask", headers=headers, json=req).json()["result"]["amount"], 300)
         clock.now.return_value = datetime.fromisoformat(EFFECTIVE)
-        self.assertEqual(api.post("/api/ask", headers=headers, json=req).json()["result"]["answer"], UNAVAILABLE)
+        self.assertEqual(api.post("/api/ask", headers=headers, json=req).json()["result"]["citations"], [])
         with patch.dict("os.environ", {"FEISHU_GROUP_SHARED_DOCS": "Q01,docx:qinghe_doc,Y01"}):
             for question in ("云帆每场能报多少？", "昨天下午青禾补贴通知谁改了哪一段？"):
                 reply = api.post("/api/ask", headers=headers, json=dict(req, question=question)).json()
-                self.assertEqual(reply["result"]["answer"], UNAVAILABLE)
+                self.assertEqual(reply["result"]["answer"], UNAVAILABLE if "昨天下午" in question else
+                                 "当前群未授权或未绑定【云帆】项目资料，无法确认云帆规则。")
                 self.assertEqual(reply["result"]["citations"], [])
             message["message_id"] = "om_after"
             self.assertTrue(enqueue_message(self.db, payload))
             self.assertTrue(process_message(self.db, client))
         card = client.reply_card.call_args.args[1]
-        self.assertIn("360", card["header"]["title"]["content"])
-        self.assertIn("2026-11-29 09:30", card["elements"][1]["text"]["content"])
-        button = card["elements"][-1]["actions"][0]
-        self.assertIn("Diff 与审批详情", button["text"]["content"])
+        self.assertIn("**360 元/场**", card["elements"][1]["text"]["content"])
+        self.assertIn("2026-11-29 09:30", card["elements"][0]["text"]["content"])
+        button = next(action for action in card["elements"][-1]["actions"]
+                      if "Diff 与 Trace" in action["text"]["content"])
+        self.assertIn("Diff 与 Trace", button["text"]["content"])
         target = urlsplit(button["url"])
         self.assertEqual(target.path, "/workbench/")
         self.assertEqual(target.fragment, f"feishu-change-{change}")
@@ -340,6 +424,101 @@ class FeishuFlowTests(unittest.TestCase):
         self.assertEqual(evidence["review"][0]["published_by"], "q_owner")
         denied = api.get("/api/feishu/changes", params={"actor": "y_reader", "workspace": "qinghe", "change": change})
         self.assertEqual(denied.status_code, 403)
+
+    def test_group_project_boundary_before_model(self):
+        with patch.dict("os.environ", {"FEISHU_GROUP_SHARED_DOCS": "docx:qinghe_doc"}):
+            denied = group_answer(self.harness, "松果周末户外场35度高温能报80元补贴吗")
+            self.assertIn("未绑定【松果】", denied["answer"])
+            self.assertEqual((denied["pending"], denied["citations"]), ([], []))
+            with patch.dict("os.environ", {"FEISHU_GROUP_PROJECTS": "qinghe,songguo"}):
+                reply = group_answer(self.harness, "今天每场物料能报多少")
+                self.assertIn("青禾还是松果", reply["answer"])
+
+    def test_group_uses_verified_songguo_revision_without_qinghe_clues(self):
+        from unittest.mock import Mock
+
+        client = DemoClient()
+        body = "松果高温防暑冰饮已含在物料预算中，额外补贴为零。"
+        client.blocks = {"sub": body}
+        url = "https://demo.feishu.cn/docx/songguo_doc"
+        bind(self.harness, "s_owner", "songguo", url, client)
+        at = "2026-11-10T00:00:00+08:00"
+        self.assertEqual(classify_baseline(self.harness, "q_owner", url, 1, "sop", at)["status"], "deny")
+        with self.assertRaisesRegex(ValueError, "版本不一致"):
+            classify_baseline(self.harness, "s_owner", url, 2, "sop", at)
+        classify_baseline(self.harness, "s_owner", url, 1, "sop", at)
+        ref = self.db.execute(
+            "SELECT c.ref FROM chunks c JOIN feishu_indexed_sources s ON s.indexed_doc=c.doc WHERE s.document=?",
+            ("songguo_doc",),
+        ).fetchone()["ref"]
+        model = Mock()
+        model.generate.return_value = (
+            dict(status="answer", topic_ref=ref, answer="松果没有额外高温补贴。",
+                 citations=[ref], quotes=[dict(ref=ref, quote=body)]),
+            None,
+        )
+        self.harness.model = model
+        with patch.dict("os.environ", {
+            "FEISHU_GROUP_PROJECTS": "qinghe,songguo", "FEISHU_GROUP_SHARED_DOCS": "Q01,docx:songguo_doc",
+        }):
+            reply = group_answer(self.harness, "松果周末户外场35度高温能报80元补贴吗")
+        self.assertEqual(reply["answer"], "松果没有额外高温补贴。")
+        self.assertEqual([c["url"] for c in reply["citations"]], [url])
+        self.assertEqual(reply["tool_rounds"], 0)
+        model.generate.assert_called_once()
+        self.assertEqual([row["ref"] for row in model.generate.call_args.args[2]], [ref])
+        model.next_turn.assert_not_called()
+
+    def test_group_without_model_does_not_automatically_quote_source(self):
+        with patch.dict("os.environ", {
+            "FEISHU_GROUP_API_KEY": "", "DEEPSEEK_API_KEY": "",
+            "FEISHU_GROUP_SHARED_DOCS": "Q01,docx:qinghe_doc",
+        }):
+            reply = group_answer(self.harness, "150元顺丰加急谁审批")
+        self.assertIn("模型未配置", reply["answer"])
+        self.assertEqual(reply["citations"], [])
+
+    def test_group_retrieves_team_after_irrelevant_project_clause(self):
+        from tests.test_tool_agent import FakeModel, call
+
+        for question, body, ref in [
+            ("青禾实习生午餐能报多少", "实习生午餐每人每日上限 18 元。", "G02#intern"),
+            ("150元顺丰加急谁审批", "顺丰加急快递超过 100 元由部门总监书面审批。", "G02#express"),
+        ]:
+            with self.subTest(question=question), patch.dict("os.environ", {"FEISHU_GROUP_SHARED_DOCS": "Q01,G02"}):
+                with self.db:
+                    row = self.db.execute("INSERT INTO chunks(ref,doc,family,body) VALUES(?,'G02',?,?)",
+                                          (ref, ref.split("#")[1], body))
+                    self.db.execute("INSERT INTO search(rowid,tokens) VALUES(?,?)", (row.lastrowid, " ".join(tokens(body))))
+                    self.db.execute("INSERT INTO rule_windows VALUES(?,'2026-11-01',NULL,NULL)", (ref,))
+                is_lunch = "午餐" in body
+                answer = dict(status="answer", topic_ref=ref, answer=body, citations=[ref],
+                              amount=18 if is_lunch else None, unit="人/日" if is_lunch else None,
+                              quotes=[dict(ref=ref, quote=body)])
+                final_turns = [answer] if is_lunch else [dict(answer, answer="150 元须审批。"), answer]
+                model = FakeModel(
+                    [call("1", "search_docs", query=question), call("1b", "search_docs", query="雨天物料")],
+                    [call("2", "supplement_search", query=question)],
+                    [call("3", "read_clause_context", ref=ref)],
+                    *final_turns,
+                )
+                model_steps = []
+                next_turn = model.next_turn
+
+                def record_turn(trace, messages, seen, tools_enabled):
+                    output, calls, problem = next_turn(trace, messages, seen, tools_enabled)
+                    model_steps.append(tools_enabled)
+                    trace.log("model_output", tool_calls=calls)
+                    return output, calls, problem
+
+                model.next_turn = record_turn
+                self.harness.model = model
+                result = group_answer(self.harness, question)
+                expected_tools = ["search_docs", "supplement_search", "read_clause_context"]
+                self.assertEqual(model_steps, expected_tools + [False] * len(final_turns))
+                self.assertEqual(result["tool_rounds"], 3)
+                self.assertEqual([c["body"] for c in result["citations"]], [body])
+                self.assertEqual(result["pending"], [])
 
     def test_live_rule_review_and_new_topic(self):
         class Cards:
@@ -409,7 +588,7 @@ class FeishuFlowTests(unittest.TestCase):
             self.assertEqual(approve_from_card(self.db, "ou_lin", kit)["toast"]["type"], "success")
             self.assertEqual(approve_from_card(self.db, "ou_lin", kit)["toast"]["type"], "info")
             self.assertNotIn("待负责人核准", group_question("om_approved", QUESTION))
-            self.assertIn("360", cards.replies[-1]["elements"][0]["text"]["content"])
+            self.assertIn("360", cards.replies[-1]["elements"][1]["text"]["content"])
 
             self.client.edit(revision=3)
             self.client.blocks = {"kit": AFTER, "parking": rule.replace("15", "25")}

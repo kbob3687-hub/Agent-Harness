@@ -69,13 +69,15 @@ npm run dev
 
 ### 青禾群聊问答
 
-添加 `im.message.receive_v1`，授权接收群聊 @机器人消息和以应用身份发送消息，将机器人加入青禾演示群。启动现有工作台和 `feishu-listen`（或 `feishu-serve`），两个进程使用同一数据库。机器人只受理演示群内明确 @它的文字问题，调用现有的 `POST /api/ask`，用离线模板裁决当前规则。
+添加 `im.message.receive_v1`，授权接收群聊 @机器人消息和以应用身份发送消息，将机器人加入青禾演示群。启动现有工作台和 `feishu-listen`（或 `feishu-serve`），两个进程使用同一数据库。机器人只受理演示群内明确 @它的文字问题，调用现有的 `POST /api/ask`，通过 Harness 的 `auto` 路由裁决。直接证据通过校验时由模型一次总结，需要追证时最多调用三次工具。
 
 | 环境变量 | 设置位置与用途 |
 | --- | --- |
 | `FEISHU_GROUP_ID` | 工作台与接收进程使用同一个飞书群 ID（`oc_…`），绑定到青禾 |
 | `FEISHU_BOT_OPEN_ID` | 接收进程使用机器人的 Open ID（`ou_…`），以核对 @对象 |
 | `FEISHU_GROUP_API_TOKEN` | 两个进程使用同一个随机密钥，对群问答转发鉴权 |
+| `FEISHU_GROUP_API_KEY` | 普通群问答的服务端模型密钥，默认读取 `DEEPSEEK_API_KEY`。未配置时明确提示模型不可用 |
+| `FEISHU_GROUP_PROJECTS` | 群授权项目列表，逗号分隔。多项目时先确认项目，再检索该项目和通用层的群共享条款 |
 | `FEISHU_GROUP_SHARED_DOCS` | 工作台使用逗号分隔的群共享资料标识，例如 `Q01,docx:YOUR_DOC_ID`。仅列入允许该群共享的资料 |
 | `FEISHU_GROUP_QA_URL` | 接收进程的问答地址，默认 `http://127.0.0.1:8000/api/ask` |
 | `FEISHU_WORKBENCH_URL` | 接收进程使用的公开入口，填写演示群成员可以打开的工作台 HTTPS 首页 |

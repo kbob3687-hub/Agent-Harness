@@ -1,0 +1,12 @@
+{
+  "spaces": {
+    "songguo": {"name": "松果", "owner": "松果项目负责人"}
+  },
+  "actors": {
+    "s_owner": {"label": "松果项目负责人", "member": ["team", "songguo"], "owner": ["songguo"]},
+    "team_owner": {"label": "团队通用资料负责人", "member": ["team"], "owner": ["team"]}
+  },
+  "memberships": {
+    "dual": ["songguo"]
+  }
+}

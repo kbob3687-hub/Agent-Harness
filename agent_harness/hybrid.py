@@ -7,14 +7,15 @@ import re
 from .followup import recognize
 from . import tool_agent
 from .review import sources_for
+from .source_authority import SIGNED_SOURCES as SIGNED, source_authority
 
 
-SIGNED = ("sop", "policy")
 DAY = r"(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]"
 CLOCK = r"(?:\s*(\d{1,2}):(\d{2}))?"
 RANGE = re.compile(DAY + CLOCK + r"\s*(?:至|到)\s*" + DAY + CLOCK)
 START = re.compile(DAY + CLOCK + r"\s*起")
 REPLACES = re.compile(r"替代\s*([A-Z]\d+#[a-z]+)")
+CLAUSE_HEADING = re.compile(r"^[A-Z]\d+#[a-z]+\s+[^。！？\n]+$")
 AUDIENCE = re.compile(r"[\u4e00-\u9fff]{2}专阅")
 EVIDENCE_CUE = re.compile(
     r"参[见照阅]|另[见查]|详见|转引|待(?:确认|补证|签发|核实)|尚(?:待|未确认)|"
@@ -79,7 +80,7 @@ def _pool(harness, actor, snap, project, at):
     scope, params = harness._readable(actor, snap["seq"], project)
     rows = harness.db.execute(
         """WITH eligible AS (
-           SELECT c.*,d.space,d.source_type,d.recorded_on,d.digest,
+           SELECT c.*,d.visibility,d.space,d.source_type,d.recorded_on,d.digest,
                   w.starts AS valid_from,w.ends AS valid_until,w.replaces AS predecessor
            FROM chunks c JOIN docs d ON c.doc=d.id JOIN rule_windows w ON c.ref=w.ref"""
         + scope
@@ -144,11 +145,13 @@ def _retrieve(harness, trace, embedder, query, rows, scope, params, use_vector):
     return [by_ref[ref] for ref in references]
 
 
-def _lineage(harness, scope, params, row, at):
+def _lineage(harness, scope, params, row, at, allowed_refs=None):
     """Return readable predecessor metadata without exposing superseded text."""
     chain, seen = [], {row["ref"]}
     predecessor = row["predecessor"]
     while predecessor and predecessor not in seen and len(chain) < 6:
+        if allowed_refs is not None and predecessor not in allowed_refs:
+            break
         previous = harness.db.execute(
             "SELECT c.ref,w.starts AS valid_from,w.replaces AS predecessor FROM chunks c"
             " JOIN docs d ON c.doc=d.id JOIN rule_windows w ON w.ref=c.ref"
@@ -164,7 +167,7 @@ def _lineage(harness, scope, params, row, at):
     return chain
 
 
-def _grounded(output, candidates):
+def _grounded(output, candidates, *, allow_quoted_amounts=False):
     if output.get("status") not in ("answer", "clarify", "need_evidence"):
         return False
     refs = output.get("citations", [])
@@ -192,7 +195,10 @@ def _grounded(output, candidates):
     amount, unit = output.get("amount"), output.get("unit")
     row = candidates[topic]
     if amount is None:
-        return unit is None and not re.search(r"\d+\s*元", output["answer"])
+        currency = r"(?<![\d.])(\d+(?:\.\d+)?)\s*元"
+        mentioned = set(re.findall(currency, output["answer"]))
+        supported = {value for item in quotes for value in re.findall(currency, item["quote"])}
+        return unit is None and (mentioned <= supported if allow_quoted_amounts else not mentioned)
     return (
         type(amount) is int
         and isinstance(unit, str)
@@ -259,7 +265,8 @@ def _conflict(harness, trace, answer, project, topic, rows, units, on_conflict=N
 def _log_evidence(trace, rows):
     for row in rows:
         trace.log(
-            "evidence", ref=row["ref"], quote=row["body"], source_sha256=row["digest"]
+            "evidence", ref=row["ref"], quote=row["body"], source_sha256=row["digest"],
+            source_type=row["source_type"], **source_authority(row["source_type"]),
         )
 
 
@@ -297,7 +304,7 @@ def _matches_unit(output, topic, units):
 
 
 def ask(
-    harness, trace, snap, actor, workspace, question, at, mode, continue_from, units
+    harness, trace, snap, actor, workspace, question, at, mode, continue_from, units, group_refs=None
 ):
     original_at = at
     prior = harness._prior_intent(actor, continue_from, mode) if continue_from else None
@@ -384,15 +391,23 @@ def ask(
         trace.log("retrieval_skipped", reason="document_scope_denied")
         return answer("deny", "当前无权限读取所请求的专阅资料。")
     rows, scope, params = _pool(harness, actor, snap, project, at)
+    initial_rows = supplemental_rows = rows
+    if group_refs is not None:
+        # Resolve replacements before filtering so an unshared successor still retires its parent.
+        rows = [r for r in rows if r["ref"] in group_refs and r["visibility"] == "space_member"
+                and r["source_type"] not in ("archived", "feishu_baseline")
+                and not CLAUSE_HEADING.fullmatch(r["body"].strip())]
+        initial_rows = [r for r in rows if r["space"] == project and r["source_type"] in SIGNED]
+        supplemental_rows = [r for r in rows if r["space"] == "team" or r["source_type"] == "minutes"]
     found = _retrieve(
         harness,
         trace,
         harness.embedder,
         query,
-        rows,
+        initial_rows,
         scope,
         params,
-        mode in ("hybrid", "auto"),
+        mode in ("hybrid", "auto") and (group_refs is None or harness.embedder is not None),
     )
     trace.data["continuation"] = {
         "family": prior.get("family") if followup else None,
@@ -401,7 +416,8 @@ def ask(
     if not found and mode not in ("auto", "tool_agent"):
         return answer("need_evidence", "当前项目在该时点缺少可用依据。")
     if (
-        mode != "auto"
+        group_refs is None
+        and mode != "auto"
         and "电子回执" in question
         and (mode == "tool_agent" or any(row["family"] == "receipt" for row in found))
     ):
@@ -423,9 +439,12 @@ def ask(
         "as_of": at,
         "resolved_project": harness.m["spaces"][project]["name"],
     }
+    if group_refs is not None:
+        context["group_qa"] = True
     if followup:
         context["prior_question"] = prior.get("query", "")
-    harness.db.commit()
+    if group_refs is None:
+        harness.db.commit()
 
     def validate(output, candidates, proposed=None, tools_used=None):
         def stop(reason):
@@ -440,6 +459,11 @@ def ask(
         if output:
             ref = output.get("topic_ref")
             topic = candidates.get(ref) if isinstance(ref, str) else None
+            if group_refs is not None and output["status"] == "answer":
+                if not topic or not all(tool_agent.relevant_clause(question, candidates[r]["body"])
+                                        for r in {ref, *output["citations"]} if r in candidates):
+                    trace.log("model_validation", decision="rejected", reason="irrelevant_clause")
+                    return None
             if topic:
                 trace.log(
                     "intent",
@@ -461,19 +485,19 @@ def ask(
                 if conflict:
                     return conflict
             if (
-                topic
-                and _matches_unit(output, topic, units)
-                and _grounded(output, candidates)
+                (topic or (group_refs is not None and output["status"] != "answer" and ref is None))
+                and (topic is None or _matches_unit(output, topic, units))
+                and _grounded(output, candidates, allow_quoted_amounts=group_refs is not None)
             ):
                 status, refs = output["status"], output["citations"]
-                fields = {"family": topic["family"], "model_status": "accepted"}
+                fields = {"family": topic["family"] if topic else None, "model_status": "accepted"}
                 if status == "answer":
                     fields.update(
                         amount=output.get("amount"),
                         unit=output.get("unit"),
                         decisive_citations=[ref],
                     )
-                if status == "need_evidence" and proposed == ref:
+                if status == "need_evidence" and topic and proposed == ref:
                     ticket, owner, decision = harness._ticket(
                         project,
                         topic["family"],
@@ -508,7 +532,7 @@ def ask(
                     **fields,
                 )
             problem = "scope_or_quote_validation_failed"
-            if topic and _verified_limit(output, topic, units):
+            if group_refs is None and topic and _verified_limit(output, topic, units):
                 trace.log(
                     "model_validation", decision="source_only_fallback", reason=problem
                 )
@@ -529,17 +553,26 @@ def ask(
     pending_conflict = None
     receipt_exception = False
     if mode == "auto":
-        # Receipt exceptions retain their dedicated, idempotent owner workflow.
+        # The workbench keeps its dedicated receipt escalation and owner workflow.
         from .harness import RECEIPT_EXCEPTION
 
-        receipt_exception = "电子回执" in question and bool(
+        receipt_exception = group_refs is None and "电子回执" in question and bool(
             RECEIPT_EXCEPTION.search(question)
         )
-        first, problem = None, "no_candidates"
-        if evidence:
-            first, problem = harness.model.generate(trace, context, evidence)
+        fast_rows = candidates
+        if group_refs is not None:
+            fast_rows = {
+                ref: row for ref, row in candidates.items()
+                if tool_agent.relevant_clause(question, row["body"])
+            }
+        first = None
+        problem = "irrelevant_initial_evidence" if candidates else "no_candidates"
+        if fast_rows:
+            first, problem = harness.model.generate(
+                trace, context, [item for item in evidence if item["ref"] in fast_rows]
+            )
         ref = first.get("topic_ref") if first else None
-        topic = candidates.get(ref) if isinstance(ref, str) else None
+        topic = fast_rows.get(ref) if isinstance(ref, str) else None
         if (
             topic
             and len({row["amount"] for row in _conflict_rows(project, topic, rows)}) > 1
@@ -555,22 +588,27 @@ def ask(
         elif topic and any(
             EVIDENCE_CUE.search(row["body"])
             for key in {ref, *first["citations"]}
-            if (row := candidates.get(key))
+            if (row := fast_rows.get(key))
         ):
             reason = "evidence_reference_or_pending"
-        elif (
-            topic
-            and _matches_unit(first, topic, units)
-            and _grounded(first, candidates)
-        ):
-            trace.log(
-                "auto_route",
-                path="fast",
-                reason=f"validated_{first['status']}",
-                topic_ref=ref,
-            )
-            return validate(first, candidates)
         else:
+            valid_topic = topic is not None or (
+                group_refs is not None and first["status"] == "clarify" and ref is None
+            )
+            if (
+                valid_topic
+                and (topic is None or _matches_unit(first, topic, units))
+                and _grounded(first, fast_rows, allow_quoted_amounts=group_refs is not None)
+            ):
+                verdict = validate(first, fast_rows)
+                if verdict is not None:
+                    trace.log(
+                        "auto_route",
+                        path="fast",
+                        reason=f"validated_{first['status']}",
+                        topic_ref=ref,
+                    )
+                    return verdict
             reason = "unverified_first_pass"
         trace.log("auto_route", path="tool_agent", reason=reason, topic_ref=ref)
 
@@ -607,11 +645,13 @@ def ask(
             context,
             found,
             rows,
-            lambda value: _retrieve(
-                harness, trace, None, value, rows, scope, params, False
+            lambda value, primary: _retrieve(
+                harness, trace, None, value, initial_rows if primary else supplemental_rows,
+                scope, params, False
             ),
-            lambda row: _lineage(harness, scope, params, row, at),
+            lambda row: _lineage(harness, scope, params, row, at, group_refs),
             finish_tools,
+            group_search=group_refs is not None,
         )
         if result is not None:
             return result
