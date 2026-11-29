@@ -11,7 +11,8 @@ from time import time
 from urllib.parse import urlencode, urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 
-from .feishu import SOURCE_LOOKUP, document_id, is_history_question
+from .feishu import SOURCE_LOOKUP, FeishuError, document_id, is_history_question
+from .feishu_group_sources import discover
 from .feishu_rules import pending_rules
 from .harness import TZ, encode, instant
 from .source_authority import source_authority
@@ -103,11 +104,27 @@ def group_answer(h, question):
     as_of = instant(datetime.now(TZ).isoformat())
     unavailable = dict(answer=UNAVAILABLE, as_of=as_of, citations=[], pending=[])
     shared = {s.strip() for s in os.getenv("FEISHU_GROUP_SHARED_DOCS", "").split(",") if s.strip()}
+    folder = os.getenv("FEISHU_GROUP_SOURCE_FOLDER", "").strip()
+    if folder:
+        # Qinghe keeps its explicitly shared built-in or owner-approved sources.
+        qinghe = {row["id"] for row in h.db.execute("SELECT id FROM feishu_documents WHERE space=?", (WORKSPACE,))}
+        shared = {key for key in shared if key in h.docs and h.docs[key]["space"] == WORKSPACE
+                  or key.startswith("docx:") and key[5:] in qinghe}
+        try:
+            discovered = discover(h, folder)
+        except (FeishuError, ValueError, KeyError):
+            logging.exception("无法同步群资料文件夹")
+            return dict(unavailable, answer="暂时无法核对群资料权限，请稍后重试。")
+        shared.update("docx:" + doc for doc, _ in discovered)
+        bindings = {space for _, space in discovered}
+        if shared - {"docx:" + doc for doc, _ in discovered}:
+            bindings.add(WORKSPACE)
+    else:
+        bindings = {p.strip() for p in os.getenv("FEISHU_GROUP_PROJECTS", WORKSPACE).split(",")}
     shared_documents = {s[5:] for s in shared if s.startswith("docx:")}
     names = {key: space["name"] for key, space in h.m["spaces"].items() if key != "team"}
     if "松果" not in names.values():
         names["songguo"] = "松果"
-    bindings = {p.strip() for p in os.getenv("FEISHU_GROUP_PROJECTS", WORKSPACE).split(",")}
     projects = [p for p in names if p in bindings and p in h.m["spaces"]]
     mentions = [p for p, name in names.items() if name in question]
     for p in mentions:

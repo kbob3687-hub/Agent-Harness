@@ -434,6 +434,34 @@ class FeishuFlowTests(unittest.TestCase):
                 reply = group_answer(self.harness, "今天每场物料能报多少")
                 self.assertIn("青禾还是松果", reply["answer"])
 
+    def test_group_folder_reconciles_new_removed_and_revoked_docs(self):
+        from unittest.mock import Mock
+
+        folder = "https://demo.feishu.cn/drive/folder/group_sources"
+        url = "https://demo.feishu.cn/docx/songguo_new"
+        body = "松果新材料的特别流程见此段。"
+        item = {"type": "docx", "token": "songguo_new", "name": "松果新材料", "url": url}
+        client = Mock()
+        client.folder_files.return_value = [item]
+        client.snapshot.return_value = (1, "松果新材料", EFFECTIVE, {"paragraph": body})
+        with patch.dict("os.environ", {
+            "FEISHU_GROUP_SOURCE_FOLDER": folder, "FEISHU_GROUP_SHARED_DOCS": "Q01,docx:songguo_new",
+            "FEISHU_GROUP_PROJECTS": "qinghe",
+        }), patch("agent_harness.feishu_group_sources.FeishuClient", return_value=client):
+            reply = group_answer(self.harness, "今天每场物料能报多少")
+            self.assertIn("青禾还是松果", reply["answer"])
+            reply = group_answer(self.harness, "查原文：松果新材料特别流程")
+            self.assertEqual([c["body"] for c in reply["citations"]], [body])
+            client.snapshot.side_effect = FeishuError("无权限")
+            reply = group_answer(self.harness, "查原文：松果新材料特别流程")
+            self.assertIn("未绑定【松果】", reply["answer"])
+            self.assertEqual(reply["citations"], [])
+            client.snapshot.side_effect = None
+            client.folder_files.return_value = []
+            reply = group_answer(self.harness, "查原文：松果新材料特别流程")
+            self.assertIn("未绑定【松果】", reply["answer"])
+            self.assertEqual(reply["citations"], [])
+
     def test_group_uses_verified_songguo_revision_without_qinghe_clues(self):
         from unittest.mock import Mock
 

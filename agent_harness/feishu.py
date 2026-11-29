@@ -97,6 +97,20 @@ class FeishuClient:
                                            "content": encode(card), "uuid": key},
                       token=self._token(as_bot=True))
 
+    def folder_files(self, folder):
+        query = {"page_size": 200, "folder_token": folder}
+        seen = set()
+        while True:
+            data = self._request("/drive/v1/files", query=query, token=self._token(as_bot=True))["data"]
+            yield from data["files"]
+            if not data["has_more"]:
+                return
+            page = data.get("next_page_token")
+            if not page or page in seen:
+                raise FeishuError("飞书文件夹分页游标无效")
+            seen.add(page)
+            query["page_token"] = page
+
     def snapshot(self, doc, since=None):
         token = self._token()
         path = f"/docx/v1/documents/{doc}"

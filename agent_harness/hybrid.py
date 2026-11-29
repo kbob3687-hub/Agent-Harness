@@ -395,10 +395,10 @@ def ask(
     if group_refs is not None:
         # Resolve replacements before filtering so an unshared successor still retires its parent.
         rows = [r for r in rows if r["ref"] in group_refs and r["visibility"] == "space_member"
-                and r["source_type"] not in ("archived", "feishu_baseline")
+                and r["source_type"] != "archived"
                 and not CLAUSE_HEADING.fullmatch(r["body"].strip())]
         initial_rows = [r for r in rows if r["space"] == project and r["source_type"] in SIGNED]
-        supplemental_rows = [r for r in rows if r["space"] == "team" or r["source_type"] == "minutes"]
+        supplemental_rows = [r for r in rows if r["space"] == "team" or r["source_type"] in ("minutes", "feishu_baseline")]
     found = _retrieve(
         harness,
         trace,
