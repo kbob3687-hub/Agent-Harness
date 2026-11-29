@@ -10,12 +10,13 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
-from .harness import encode, instant
+from .harness import encode, instant, tokens
 
 
 EDIT = "drive.file.edit_v1"
 COMMENT = "drive.notice.comment_add_v1"
 TOKEN = re.compile(r"[a-zA-Z0-9_-]+")
+SOURCE_LOOKUP = re.compile(r"^查原文\s*[：:]\s*")
 
 
 class FeishuError(RuntimeError):
@@ -163,21 +164,114 @@ def bind(h, actor, workspace, url, client):
     row = h.db.execute("SELECT * FROM feishu_documents WHERE id=?", (doc,)).fetchone()
     if row and row["space"] != workspace:
         raise ValueError("该飞书文档已绑定其他项目")
-    if not row:
-        revision, title, observed, blocks = client.snapshot(doc)
-        with h.db:
-            inserted = h.db.execute(
+    snapshot = client.snapshot(doc) if row is None else None
+    with h.db:
+        h.db.execute("BEGIN IMMEDIATE")
+        if snapshot is not None:
+            revision, title, observed, blocks = snapshot
+            if h.db.execute(
                 """INSERT INTO feishu_documents VALUES(?,?,?,?,?,?)
                    ON CONFLICT(id) DO NOTHING RETURNING id""",
                 (doc, workspace, title, url, revision, observed),
-            ).fetchone()
-            if inserted:
+            ).fetchone():
                 _save_blocks(h.db, doc, blocks)
         row = h.db.execute("SELECT * FROM feishu_documents WHERE id=?", (doc,)).fetchone()
         if row["space"] != workspace:
             raise ValueError("该飞书文档已绑定其他项目")
-    client.subscribe(doc)
-    return {"status": "bound", "document": doc, "revision": row["revision"], "title": row["title"]}
+        release, count = _index_baseline(h, row)
+    result = {"status": "bound", "document": doc, "revision": row["revision"], "title": row["title"],
+              "indexed_blocks": count, "index_release": release, "subscribed": True}
+    try:
+        client.subscribe(doc)
+    except FeishuError:
+        result["subscribed"] = False
+    return result
+
+
+def _index_baseline(h, document):
+    db = h.db
+    indexed = db.execute(
+        """SELECT r.name, (SELECT count(*) FROM chunks c WHERE c.doc=d.id) AS blocks
+           FROM feishu_indexed_sources s JOIN docs d ON d.id=s.indexed_doc
+           JOIN releases r ON r.seq=d.release_seq WHERE s.document=?""",
+        (document["id"],),
+    ).fetchone()
+    if indexed:
+        return indexed["name"], indexed["blocks"]
+    blocks = db.execute(
+        "SELECT block_id,position,body FROM feishu_blocks WHERE document=? ORDER BY position,block_id",
+        (document["id"],),
+    ).fetchall()
+    blocks = [block for block in blocks if block["body"].strip()]
+    if not blocks:
+        return None, 0
+    if not db.execute("SELECT 1 FROM releases LIMIT 1").fetchone():
+        h.ingest()
+    release = f"FS{h._release()['seq'] + 1}"
+    seq = db.execute(
+        "INSERT INTO releases(name,manifest_sha) VALUES(?,?) RETURNING seq", (release, h.manifest_hash)
+    ).fetchone()["seq"]
+    digest = hashlib.sha256(encode([tuple(block) for block in blocks]).encode()).hexdigest()
+    ident = int.from_bytes(hashlib.sha256(document["id"].encode()).digest()[:12], "big")
+    indexed_doc = f"F{ident}"
+    db.execute("INSERT INTO docs VALUES(?,?,?,?,?,?,?)",
+               (indexed_doc, seq, document["space"], "feishu_baseline", "space_member",
+                document["observed_at"][:10], digest))
+    db.execute("INSERT INTO feishu_indexed_sources VALUES(?,?,?,?,?)",
+               (document["id"], indexed_doc, document["revision"], document["title"], document["url"]))
+    for block in blocks:
+        suffix = hashlib.sha256(block["block_id"].encode()).hexdigest()[:20].translate(
+            str.maketrans("0123456789", "ghijklmnop")
+        )
+        ref = f"{indexed_doc}#{suffix}"
+        chunk_id = db.execute(
+            "INSERT INTO chunks(ref,doc,family,body) VALUES(?,?,?,?) RETURNING id",
+            (ref, indexed_doc, "feishubaseline", block["body"]),
+        ).fetchone()["id"]
+        db.execute("INSERT INTO search(rowid,tokens) VALUES(?,?)",
+                   (chunk_id, " ".join(tokens(document["title"] + " " + block["body"]))))
+        db.execute("INSERT INTO rule_windows(ref,starts) VALUES(?,?)", (ref, document["observed_at"]))
+    return release, len(blocks)
+
+
+def classify_baseline(h, actor, document, revision, source_type, effective_from):
+    """Record the owner's classification of one verified, already indexed revision."""
+    if "://" in document:
+        document = document_id(document)
+    if source_type not in ("sop", "policy", "minutes", "archived"):
+        raise ValueError("无效的飞书来源类型")
+    effective = instant(effective_from)
+    with h.db:
+        h.db.execute("BEGIN IMMEDIATE")
+        row = h.db.execute(
+            """SELECT f.space,f.revision,s.indexed_doc,s.revision AS indexed_revision
+               FROM feishu_documents f LEFT JOIN feishu_indexed_sources s ON s.document=f.id
+               WHERE f.id=?""",
+            (document,),
+        ).fetchone()
+        if row is None:
+            raise ValueError("飞书文档尚未绑定")
+        if row["space"] not in h.m["actors"].get(actor, {}).get("owner", []):
+            return {"status": "deny"}
+        if not row["indexed_doc"] or row["indexed_revision"] != revision:
+            raise ValueError("指定版本与已入库的飞书快照版本不一致")
+        if source_type in ("sop", "policy") and row["revision"] != revision:
+            raise ValueError("该快照已发生变更，请按段落核准当前规则")
+        h.db.execute(
+            "UPDATE docs SET source_type=?,recorded_on=? WHERE id=?",
+            (source_type, effective[:10], row["indexed_doc"]),
+        )
+        h.db.execute(
+            "UPDATE rule_windows SET starts=? WHERE ref IN (SELECT ref FROM chunks WHERE doc=?)",
+            (effective, row["indexed_doc"]),
+        )
+        # A Feishu paragraph is its own rule family unless it was reconciled with an existing rule.
+        h.db.execute(
+            """UPDATE chunks SET family='feishurule' || substr(ref,instr(ref,'#')+1)
+               WHERE doc=? AND family='feishubaseline'""",
+            (row["indexed_doc"],),
+        )
+    return {"status": "classified", "revision": revision, "source_type": source_type}
 
 
 def _save_blocks(db, doc, blocks):

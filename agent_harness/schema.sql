@@ -58,6 +58,10 @@ CREATE TABLE IF NOT EXISTS feishu_blocks(
   document TEXT NOT NULL REFERENCES feishu_documents, block_id TEXT NOT NULL,
   position INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(document,block_id)
 );
+CREATE TABLE IF NOT EXISTS feishu_indexed_sources(
+  document TEXT PRIMARY KEY REFERENCES feishu_documents, indexed_doc TEXT NOT NULL UNIQUE REFERENCES docs,
+  revision INTEGER NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS feishu_batches(
   id INTEGER PRIMARY KEY, document TEXT NOT NULL REFERENCES feishu_documents,
   from_revision INTEGER NOT NULL, to_revision INTEGER NOT NULL,

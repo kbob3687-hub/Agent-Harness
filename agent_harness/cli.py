@@ -9,7 +9,7 @@ from pathlib import Path
 import sqlite3
 
 from .harness import PACK, ROOT, Harness, encode, execute
-from .feishu import FeishuClient, bind, change_for_review, is_history_question, stage_review
+from .feishu import FeishuClient, bind, change_for_review, classify_baseline, is_history_question, stage_review
 from .embeddings import BgeEmbedder
 from .grounded_model import GroundedChatModel
 from .model_client import ChatModel
@@ -52,6 +52,12 @@ def main():
     feishu_bind.add_argument("--actor", required=True)
     feishu_bind.add_argument("--workspace", required=True)
     feishu_bind.add_argument("--url", required=True)
+    classify = sub.add_parser("feishu-classify", help="以 Owner 身份标注已核验的飞书快照版本")
+    classify.add_argument("--actor", required=True)
+    classify.add_argument("--document", required=True, help="飞书文档 ID 或链接")
+    classify.add_argument("--revision", required=True, type=int)
+    classify.add_argument("--source-type", required=True, choices=("sop", "policy", "minutes", "archived"))
+    classify.add_argument("--effective-from", required=True, help="带时区的生效时点")
     feishu_serve = sub.add_parser("feishu-serve", help="接收飞书回调并计算段落变更")
     feishu_serve.add_argument("--host", default="127.0.0.1")
     feishu_serve.add_argument("--port", type=int, default=8765)
@@ -109,6 +115,12 @@ def main():
             try:
                 print("正在连接飞书长连接服务…", flush=True)
                 listen(database, client)
+            except ValueError as exc:
+                cli.error(str(exc))
+            return
+        if command == "feishu-classify":
+            try:
+                print(encode(classify_baseline(h, **args)))
             except ValueError as exc:
                 cli.error(str(exc))
             return

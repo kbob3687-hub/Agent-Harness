@@ -215,6 +215,9 @@ def _enrich_citations(
             (ref,),
         ).fetchone()
         doc_info = _read_source_text(row["doc"], h, db)
+        source = db.execute(
+            "SELECT url,revision FROM feishu_indexed_sources WHERE indexed_doc=?", (row["doc"],)
+        ).fetchone()
         items.append(
             {
                 "ref": row["ref"],
@@ -229,6 +232,8 @@ def _enrich_citations(
                 "ends": row["ends"],
                 "replaces": row["replaces"],
                 "source_type": row["source_type"],
+                "feishu_url": source["url"] if source else None,
+                "feishu_revision": source["revision"] if source else None,
                 "visibility": row["visibility"],
                 "recorded_on": row["recorded_on"],
                 "digest": row["digest"],

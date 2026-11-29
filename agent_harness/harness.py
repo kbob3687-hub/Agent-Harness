@@ -193,6 +193,10 @@ class Harness:
     def doc_title(self, doc):
         if doc in self.docs:
             return self.docs[doc]["title"]
+        if source := self.db.execute(
+            "SELECT title FROM feishu_indexed_sources WHERE indexed_doc=?", (doc,)
+        ).fetchone():
+            return source["title"]
         row = self.db.execute(
             "SELECT r.source FROM raw_candidates r JOIN chunks c ON c.ref=r.published_ref WHERE c.doc=?",
             (doc,),
@@ -414,6 +418,26 @@ class Harness:
             key: row[key]
             for key in ("ref", "space", "source_type", "recorded_on", "body")
         }
+
+    def _source_lookup(self, trace, actor, workspace, snap, term, group_refs):
+        project, scope_status = self._scope(actor, workspace, term)
+        trace.log("scope", decision=scope_status, project=project)
+        if scope_status != "ok":
+            message = "当前无访问权限。" if scope_status == "deny" else "请指定要查询的项目。"
+            return trace.finish(self.db, status=scope_status, answer=message, citations=[])
+        scope, params = self._readable(actor, snap["seq"], project)
+        scope += " AND EXISTS (SELECT 1 FROM feishu_indexed_sources s WHERE s.indexed_doc=d.id)"
+        if group_refs is not None:
+            placeholders = ",".join("?" for _ in group_refs) or "NULL"
+            scope += f" AND d.visibility='space_member' AND c.ref IN ({placeholders})"
+        rows = self._rank(term, scope, (*params, *(group_refs or ())))[:3]
+        trace.log("feishu_baseline_lookup", evidence_ids=[row["ref"] for row in rows])
+        if not rows:
+            return trace.finish(self.db, status="need_evidence", space=project, citations=[],
+                                answer="没有找到匹配的飞书原文，请补充文档名或关键词。")
+        return trace.finish(self.db, status="answer", space=project, reference_only=True,
+                            citations=[row["ref"] for row in rows],
+                            answer="飞书原文摘录\n" + "\n\n".join(row["body"][:400] for row in rows))
 
     def _answer_receipt(self, trace, answer, actor, project, release_seq, at, question, rows=None):
         family = "receipt"
@@ -695,8 +719,9 @@ class Harness:
         mode="template",
         history=(),
         continue_from=None,
+        group_refs=None,
     ):
-        from .feishu import answer_history, is_history_question
+        from .feishu import SOURCE_LOOKUP, answer_history, is_history_question
 
         if mode not in ("bare", "rag") and is_history_question(question):
             trace = Trace(actor, "ask", dict(question=question, workspace=workspace, as_of=as_of, mode=mode))
@@ -721,6 +746,8 @@ class Harness:
             "as_of": at,
             "workspace": self.m["spaces"].get(workspace, {}).get("name"),
         }
+        if match := SOURCE_LOOKUP.match(question):
+            return self._source_lookup(tr, actor, workspace, snap, question[match.end():], group_refs)
         if mode != "template" and self.model is None:
             raise ValueError("此模式需要配置模型")
         if history:

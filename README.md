@@ -63,7 +63,7 @@ npm run dev
    python -m agent_harness feishu-listen
    ```
 
-3. 在工作台切换到项目 Owner，在「审核发布 → 飞书文档变更」绑定一份已授权的飞书新版文档。修改文档后，工作台会显示变动段落的前后原文。点击「送审此段」，再核准并发布。CLI 对应入口为 `feishu-bind`、`feishu-history` 和 `feishu-stage`。
+3. 在工作台切换到项目 Owner，在「审核发布 → 飞书文档变更」绑定一份已授权的飞书新版文档。绑定时会为已读取的段落建索引，已有绑定可重新绑定补索引。修改文档后，工作台会显示变动段落的前后原文。点击「送审此段」，再核准并发布。CLI 对应入口为 `feishu-bind`、`feishu-history` 和 `feishu-stage`。
 
 变更历史保留飞书事件时间、文档链接、版本和段落差异。事件携带的操作者是通知证据，具体段落的修改人和修改时间仍需确认。评论与回复通知可订阅 `drive.notice.comment_add_v1`，查询时按 `FEISHU_ACTOR_OPEN_IDS` 匹配通知接收人。
 
@@ -83,6 +83,8 @@ npm run dev
 群里发送「@机器人 今天每场能报多少？」即可收到金额、适用时间和依据。生效规则位于群共享范围之外时，机器人只提示联系负责人。来自共享飞书文档的已发布规则会带上「查看变更 Diff 与审批详情」按钮，直接打开对应的变更、审批状态和生效日期。静态样例规则的按钮打开青禾审核发布页。
 
 [飞书接收群消息](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/server-side-sdk/nodejs-sdk/handling-events) · [查询机器人信息](https://open.feishu.cn/document/client-docs/bot-v3/bot-overview) · [飞书消息回复](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/im-v1/message/reply)
+
+已有飞书文档绑定后，由资料 Owner 核对索引版本和签发日期，再用 `feishu-classify --actor <owner> --document <id> --revision <版本> --source-type <sop|policy|minutes|archived> --effective-from <带时区的生效时点>` 标注来源。纪要仅作参考，归档来源可用「查原文」检索。问答共享仍按 `FEISHU_GROUP_PROJECTS` 和 `FEISHU_GROUP_SHARED_DOCS` 配置生效。
 
 绑定文档的新段落和更新段落会自动进入审核。群里问相关规则时，卡片会显示已生效口径，以及该群共享文档中的待核准正文，附上飞书文档名和原文链接。新增事项发布后可用条款中的关键词查询。工作台仍能查看和处理候选。
 
