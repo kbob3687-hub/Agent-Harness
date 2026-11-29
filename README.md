@@ -73,7 +73,7 @@ npm run dev
 
 | 环境变量 | 设置位置与用途 |
 | --- | --- |
-| `FEISHU_GROUP_ID` | 工作台与接收进程使用同一个飞书群 ID（`oc_…`），绑定到青禾 |
+| `FEISHU_GROUP_ID` | 工作台与接收进程使用同一个飞书群 ID（`oc_…`），仅接收该群 @ 机器人消息 |
 | `FEISHU_BOT_OPEN_ID` | 接收进程使用机器人的 Open ID（`ou_…`），以核对 @对象 |
 | `FEISHU_GROUP_API_TOKEN` | 两个进程使用同一个随机密钥，对群问答转发鉴权 |
 | `FEISHU_GROUP_API_KEY` | 普通群问答的服务端模型密钥，默认读取 `DEEPSEEK_API_KEY`。未配置时明确提示模型不可用 |
@@ -87,7 +87,7 @@ npm run dev
 
 资料文件夹限定了本群的发现范围。机器人使用自己的飞书权限逐份确认可读性。项目文档沿用已有绑定，或匹配同名项目子文件夹、标题中的项目名。未归入项目的新文档进入通用参考索引。新快照可作为检索线索，正式规则仍沿用来源标注和发布流程。
 
-群里发送「@机器人 今天每场能报多少？」即可收到金额、适用时间和依据。生效规则位于群共享范围之外时，机器人只提示联系负责人。来自共享飞书文档的已发布规则会带上「查看变更 Diff 与审批详情」按钮，直接打开对应的变更、审批状态和生效日期。静态样例规则的按钮打开青禾审核发布页。
+在多项目群里发送「@机器人 今天每场现场物料能报多少？」会先询问项目。指定项目后，Harness 先查该项目的生效规则。证据不足时，补检已共享的通用规则和项目纪要。明确提到本群未绑定的项目时，机器人会说明无法确认该项目的规则。需要查看文档段落时，发送「@机器人 查原文：关键词」。来自共享飞书文档的已发布规则可通过卡片上的工作台按钮查看变更和生效日期。
 
 [飞书接收群消息](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/server-side-sdk/nodejs-sdk/handling-events) · [查询机器人信息](https://open.feishu.cn/document/client-docs/bot-v3/bot-overview) · [飞书消息回复](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/im-v1/message/reply)
 
