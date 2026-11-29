@@ -68,6 +68,10 @@ export interface ResolvedCitation {
   ends: string | null;
   replaces: string | null;
   source_type: string;
+  source_weight: number;
+  source_label: string;
+  feishu_url?: string | null;
+  feishu_revision?: number | null;
   visibility: string;
   recorded_on: string;
   digest: string;

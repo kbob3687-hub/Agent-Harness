@@ -81,6 +81,47 @@ class HybridBoundaryTests(unittest.TestCase):
         self.assertEqual(trace["result"]["status"], "need_evidence")
         self.assertEqual(trace["result"]["citations"], [])
 
+    def test_historical_case_cannot_establish_a_current_rule(self):
+        model = CapturingModel({
+            "status": "answer",
+            "topic_ref": "Q10#kit",
+            "answer": "普通场次现场物料上限为 460 元/场。",
+            "amount": 460,
+            "unit": "场",
+            "citations": ["Q10#kit"],
+            "quotes": [{"ref": "Q10#kit", "quote": "当次现场物料一次性结算 460 元"}],
+        })
+        trace = self.ask(model, "青禾南馆普通场次现场物料曾一次性结算 460 元，现行上限是多少？")
+        self.assertIn("Q10#kit", model.payloads[0])
+        self.assertNotEqual(trace["result"].get("amount"), 460)
+        self.assertNotIn("Q10#kit", trace["result"].get("decisive_citations", []))
+
+    def test_template_explains_each_reference_in_authority_order(self):
+        with closing(sqlite3.connect(":memory:")) as db:
+            harness = Harness(db)
+            execute(db, harness, "ingest")
+            for actor, project, title, amounts, refs, limit in (
+                ("q_reader", "qinghe", "青禾", "390 元、420 元、460 元",
+                 ["Q01#kit", "Q08#kit", "Q09#kit", "Q10#kit"], 300),
+                ("y_reader", "yunfan", "云帆", "560 元、620 元、680 元",
+                 ["Y01#kit", "Y06#kit", "Y07#kit", "Y08#kit"], 500),
+            ):
+                with self.subTest(project=project):
+                    trace = execute(
+                        db, harness, "ask", actor=actor, workspace=project, release="R0",
+                        as_of="2026-11-22T10:00:00+08:00", mode="template",
+                        question=f"{title}普通场次现场物料，能按{amounts}报销吗？",
+                    )
+                    result = trace["result"]
+                    self.assertEqual(result["amount"], limit)
+                    self.assertEqual(result["decisive_citations"], refs[:1])
+                    self.assertEqual(result["advisory_citations"], refs[1:])
+                    self.assertEqual(
+                        [(event["ref"], event["source_weight"]) for event in trace["events"]
+                         if event["step"] in ("evidence", "advisory_evidence")],
+                        list(zip(refs, [4, 3, 2, 1], strict=True)),
+                    )
+
     def test_conflict_overrides_model_choice(self):
         model = CapturingModel(
             {

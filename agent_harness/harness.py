@@ -158,7 +158,24 @@ class Harness:
         raw = (pack / "config/manifest.json").read_bytes()
         self.manifest_hash = sha(raw)
         self.m = json.loads(raw)
+        media_path = pack / "config/source_media.json"
+        media_ids = []
+        base_hash = self.manifest_hash
+        if media_path.is_file():
+            media_raw = media_path.read_bytes()
+            media = json.loads(media_raw)
+            media_ids = [doc["id"] for doc in media]
+            base_ids = {doc["id"] for doc in self.m["documents"]}
+            if (len(set(media_ids)) != len(media_ids) or base_ids.intersection(media_ids)
+                    or any(doc["release"] != "R0" or doc["source_type"] not in ("minutes", "chat", "case")
+                           for doc in media)):
+                raise ValueError("多信源清单只能向 R0 追加独立的参考材料")
+            self.m["documents"].extend(media)
+            self.m["releases"]["R0"]["documents"].extend(media_ids)
+            self.manifest_hash = sha(raw + b"\x00" + media_raw)
         self.docs = {d["id"]: d for d in self.m["documents"]}
+        if media_ids:
+            self._add_media_sources(base_hash, media_ids)
         projects_path = pack / "config/feishu_projects.json"
         if projects_path.is_file():
             projects = json.loads(projects_path.read_text("utf-8"))
@@ -169,6 +186,24 @@ class Harness:
         self._backfill_print_limits()
         with self.db:
             hybrid.index_windows(self.db, TZ, instant)
+
+    def _add_media_sources(self, base_hash, media_ids):
+        """Add the sample references to a database built from this exact base manifest."""
+        exists = "SELECT seq FROM releases WHERE name='R0' AND manifest_sha=?"
+        if not self.db.execute(exists, (base_hash,)).fetchone():
+            return
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            base = self.db.execute(exists, (base_hash,)).fetchone()
+            if not base or self.db.execute(
+                "SELECT 1 FROM releases WHERE manifest_sha<>? LIMIT 1", (base_hash,)
+            ).fetchone():
+                return
+            trace = Trace("local_admin", "ingest", {"release": "R0", "reason": "source_media"})
+            self._load_documents("R0", base["seq"], media_ids, trace)
+            self.db.execute("UPDATE releases SET manifest_sha=? WHERE manifest_sha=?",
+                            (self.manifest_hash, base_hash))
+            trace.finish(self.db, status="indexed", release="R0", documents=media_ids)
 
     def review_import(self, actor, workspace, source, artifact):
         from .review import import_artifact
@@ -294,6 +329,9 @@ class Harness:
             (name, self.manifest_hash),
         )
         seq = self._release(name)["seq"]
+        self._load_documents(name, seq, ids, trace)
+
+    def _load_documents(self, name, seq, ids, trace):
         for doc_id in ids:
             d = self.docs[doc_id]
             if d["release"] != name:
@@ -508,34 +546,37 @@ class Harness:
         )
         return answer("answer", row["body"], [row["ref"]], family=family)
 
-    def _explain_proposals(self, trace, question, rows, project, family, as_of, value):
+    def _advisory_amounts(self, trace, question, rows, project, family, as_of, value):
         amounts = {int(item) for item in MENTIONED_AMOUNT.findall(question)} - {value}
         if not amounts:
             return []
-        proposals = []
-        for row in rows:
+        advisory = []
+        for row in sorted(rows, key=lambda item: -source_authority(item["source_type"])["source_weight"]):
+            kind = row["source_type"]
             if (
                 row["space"] != project
-                or row["source_type"] not in ("chat", "minutes")
+                or kind not in ("chat", "minutes", "case")
                 or row["recorded_on"] > as_of[:10]
-                or not PROPOSAL_LANGUAGE.search(row["body"])
+                or (kind != "case" and not PROPOSAL_LANGUAGE.search(row["body"]))
             ):
                 continue
             matches = sorted(
                 amounts & {int(item) for item in MENTIONED_AMOUNT.findall(row["body"])}
             )
             if matches:
-                proposals.append((row["ref"], matches))
+                advisory.append((row["ref"], matches, kind))
                 trace.log(
                     "advisory_evidence",
                     ref=row["ref"],
                     source_sha256=row["digest"],
                     quote=row["body"],
                     amounts=matches,
-                    authority="proposal",
+                    authority="historical_case" if kind == "case" else "proposal",
                     family=family,
+                    source_type=kind,
+                    **source_authority(kind),
                 )
-        return proposals
+        return advisory
 
     def _prior_intent(self, actor, run_id, mode):
         row = self.db.execute(
@@ -944,6 +985,7 @@ class Harness:
                 "rule_check",
                 ref=r["ref"],
                 source_type=r["source_type"],
+                **source_authority(r["source_type"]),
                 valid_from=r["starts"],
                 replaces=r["replaces"],
                 decision=reason,
@@ -1044,7 +1086,8 @@ class Harness:
         refs = [r["ref"]]
         renderer = "local_template"
         fields = {}
-        tr.log("evidence", ref=r["ref"], source_sha256=r["digest"], quote=r["body"])
+        tr.log("evidence", ref=r["ref"], source_sha256=r["digest"], quote=r["body"],
+               source_type=r["source_type"], **source_authority(r["source_type"]))
         if mode == "harness":
             self.db.commit()
             selected = {**self._evidence(r), "valid_from": r["starts"]}
@@ -1085,14 +1128,17 @@ class Harness:
             msg = f"按 {at[:19].replace('T', ' ')}（北京时间）的口径，{msg}"
         if family == "ride":
             msg += "同一车次不按人头叠加。"
-        proposals = self._explain_proposals(
+        advisory = self._advisory_amounts(
             tr, question, rows, project, family, at, value
         )
-        if proposals:
-            advisory_refs = [ref for ref, _ in proposals]
-            for ref, amounts in proposals:
+        if advisory:
+            advisory_refs = [ref for ref, _, _ in advisory]
+            for ref, amounts, kind in advisory:
                 values = "、".join(f"{amount} 元" for amount in amounts)
-                msg += f"{ref} 中的 {values} 仍是提议或讨论，未作为现行额度。"
+                if kind == "case":
+                    msg += f"{ref} 中的 {values} 是当次支出，仅供复盘参考。"
+                else:
+                    msg += f"{ref} 中的 {values} 仍是提议或讨论，未作为现行额度。"
             fields.update(decisive_citations=refs, advisory_citations=advisory_refs)
             refs = refs + advisory_refs
         return answer(

@@ -23,6 +23,7 @@ from .grounded_model import GroundedChatModel
 from .harness import Harness, ROOT, execute, instant
 from .model_client import ChatModel
 from .raw_ingest import ExtractionModel, MAX_FILE_BYTES, stage_sources
+from .source_authority import source_authority
 from .tool_agent import ToolCallingChatModel
 
 DB_PATH = Path(os.environ.get("AGENT_HARNESS_DB", ROOT / "local.sqlite3"))
@@ -232,6 +233,7 @@ def _enrich_citations(
                 "ends": row["ends"],
                 "replaces": row["replaces"],
                 "source_type": row["source_type"],
+                **source_authority(row["source_type"]),
                 "feishu_url": source["url"] if source else None,
                 "feishu_revision": source["revision"] if source else None,
                 "visibility": row["visibility"],

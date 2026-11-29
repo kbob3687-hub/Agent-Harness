@@ -53,11 +53,11 @@ def verify(output):
 
         r = cli("ingest")[0]
         check(
-            "初始13份文档和27个锚点",
-            r["chunks"] == 27 and query("SELECT count(*) FROM docs") == [(13,)],
+            "初始19份材料和34个锚点",
+            r["chunks"] == 34 and query("SELECT count(*) FROM docs") == [(19,)],
         )
         cli("ingest")
-        check("重复接入不增量", query("SELECT count(*) FROM search") == [(27,)])
+        check("重复接入不增量", query("SELECT count(*) FROM search") == [(34,)])
         check("R0中无Q06", query("SELECT count(*) FROM docs WHERE id='Q06'") == [(0,)])
         gold = {c["id"]: c["turns"][0] for c in lines(DEV / "gold.jsonl")}
         inputs = {c["id"]: c for c in lines(DEV / "inputs.jsonl")}
@@ -215,7 +215,7 @@ def verify(output):
             accepted["status"] == "published"
             and query("SELECT status,release_name FROM tickets") == [("resolved", "R1")]
             and query("SELECT count(*) FROM releases") == [(2,)]
-            and query("SELECT count(*) FROM chunks") == [(28,)],
+            and query("SELECT count(*) FROM chunks") == [(35,)],
         )
         comparisons = []
         for title, space, at, release, amount, ref in [
