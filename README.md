@@ -63,11 +63,43 @@ npm run dev
    python -m agent_harness feishu-listen
    ```
 
-3. 在工作台切换到项目 Owner，在「审核发布 → 飞书文档变更」绑定一份已授权的飞书新版文档。修改文档后，工作台会显示变动段落的前后原文。点击「送审此段」，再核准并发布。CLI 对应入口为 `feishu-bind`、`feishu-history` 和 `feishu-stage`。
+3. 在工作台切换到项目 Owner，在「审核发布 → 飞书文档变更」绑定一份已授权的飞书新版文档。绑定时把已读取的文本段落写入问答索引。以前绑定的文档可以重新绑定一次补索引。用「查原文：关键词」核对段落和飞书链接。修改文档后，工作台会显示变动段落的前后原文。点击「送审此段」，再核准并发布。CLI 对应入口为 `feishu-bind`、`feishu-history` 和 `feishu-stage`。
 
 变更历史保留飞书事件时间、文档链接、版本和段落差异。事件携带的操作者是通知证据，具体段落的修改人和修改时间仍需确认。评论与回复通知可订阅 `drive.notice.comment_add_v1`，查询时按 `FEISHU_ACTOR_OPEN_IDS` 匹配通知接收人。
 
-群聊问答可复用长连接。添加 `im.message.receive_v1`，授权接收群聊 @机器人消息和以应用身份发送消息，将机器人加入测试群，并设置 `FEISHU_GROUP_ID`。机器人用青禾仿真身份在该群回答，采用离线模板并引用当前规则。
+### 青禾群聊问答
+
+添加 `im.message.receive_v1`，授权接收群聊 @机器人消息和以应用身份发送消息，将机器人加入青禾演示群。启动现有工作台和 `feishu-listen`（或 `feishu-serve`），两个进程使用同一数据库。机器人只受理演示群内明确 @它的文字问题，调用现有的 `POST /api/ask`，通过 Harness 的 `auto` 路由检索群共享资料。直接证据通过校验时用一次模型调用总结。需要追证时最多调用三次工具。
+
+| 环境变量 | 设置位置与用途 |
+| --- | --- |
+| `FEISHU_GROUP_ID` | 工作台与接收进程使用同一个飞书群 ID（`oc_…`），仅接收该群 @ 机器人消息 |
+| `FEISHU_BOT_OPEN_ID` | 接收进程使用机器人的 Open ID（`ou_…`），以核对 @对象 |
+| `FEISHU_GROUP_API_TOKEN` | 两个进程使用同一个随机密钥，对群问答转发鉴权 |
+| `FEISHU_GROUP_API_KEY` | 普通群问答的服务端模型密钥，默认读取 `DEEPSEEK_API_KEY`。未配置时明确提示模型不可用 |
+| `FEISHU_GROUP_SOURCE_FOLDER` | 群资料的飞书云空间文件夹链接。配置后，每次问答以该文件夹及子文件夹中机器人当前可读的 Docx 为准，自动入库新文档，移除或失权的文档退出群检索 |
+| `FEISHU_GROUP_PROJECTS` | 旧版静态资料模式的群授权项目列表，仅在尚未配置资料文件夹时使用 |
+| `FEISHU_GROUP_SHARED_DOCS` | 工作台使用逗号分隔的群共享资料标识，例如 `Q01,docx:YOUR_DOC_ID`。仅列入允许该群共享的资料。文件夹模式仅保留显式共享的青禾资料 |
+| `FEISHU_GROUP_QA_URL` | 接收进程的问答地址，默认 `http://127.0.0.1:8000/api/ask` |
+| `FEISHU_GROUP_DEMO_PACK` | 可选。工作台加载独立的联展群问答索引。群里用「联展：」开头提问 |
+| `FEISHU_GROUP_DEMO_API_KEY` | 可选。仅工作台的联展群问答使用，用于 DeepSeek Tool Calling |
+| `FEISHU_WORKBENCH_URL` | 启用卡片的工作台跳转按钮时，填写演示群成员可以打开的工作台 HTTPS 首页 |
+
+本地联调建议用 `python -m agent_harness.feishu_dev` 统一启动 API 和长连接监听。修改后端代码、数据库 schema 或清单配置会重启两个子进程。环境变量由启动进程继承，变更环境变量后重启启动器。启动前先停止先前独立运行的 API 和监听进程。
+
+资料文件夹限定了本群的发现范围。机器人使用自己的飞书权限逐份确认可读性。项目文档沿用已有绑定，或匹配同名项目子文件夹、标题中的项目名。未归入项目的新文档进入通用参考索引。新快照可作为检索线索，正式规则仍沿用来源标注和发布流程。
+
+在多项目群里发送「@机器人 今天每场现场物料能报多少？」会先询问项目。指定项目后，Harness 先查该项目的生效规则。证据不足时，补检已共享的通用规则和项目纪要。明确提到本群未绑定的项目时，机器人会说明无法确认该项目的规则。需要查看文档段落时，发送「@机器人 查原文：关键词」。来自共享飞书文档的已发布规则可通过卡片上的工作台按钮查看变更和生效日期。
+
+[飞书接收群消息](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/server-side-sdk/nodejs-sdk/handling-events) · [查询机器人信息](https://open.feishu.cn/document/client-docs/bot-v3/bot-overview) · [飞书消息回复](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/im-v1/message/reply)
+
+绑定文档的新段落和更新段落会自动进入审核。群里问相关规则时，卡片会显示已生效口径，以及该群共享文档中的待核准正文，附上飞书文档名和原文链接。新增事项发布后可用条款中的关键词查询。工作台仍能查看和处理候选。
+
+已有飞书文档绑定后，由资料 Owner 核对索引版本和签发日期，再用 `feishu-classify --actor <owner> --document <id> --revision <版本> --source-type <sop|policy|minutes|archived> --effective-from <带时区的生效时点>` 标注来源。纪要仅作参考，归档来源可用「查原文」检索。问答共享仍按 `FEISHU_GROUP_PROJECTS` 和 `FEISHU_GROUP_SHARED_DOCS` 配置生效。
+
+当群答复引用了一条青禾规则时，可以点「反馈有误」，填写新口径和出处。后端先核对共享飞书文档里能找到的证据，配置 `DEEPSEEK_API_KEY` 时会自动用模型核验。无法读取的聊天、会议或缺少模型配置的反馈会标记待人工核实。反馈和文档 Diff 共用审核列表。项目负责人可以驳回，或核准并立即生效。核准会自动重跑原问题，复验命中已发布条款后才完成发布。两种处理结果都通过飞书私聊返回反馈人。飞书账号显示名来自 `FEISHU_OPERATOR_NAMES`。
+
+要在飞书审批，请在应用的「回调配置」启用长连接并添加卡片回传交互 `card.action.trigger`，然后发布应用版本。在接收进程设置 `FEISHU_ACTOR_OPEN_IDS`，例如 `{"q_owner":"ou_负责人在本应用中的ID"}`。系统向映射到的项目负责人私发卡片，只有该负责人可以点击「立即核准生效」。按钮以点击时刻为生效时点。飞书通知的操作者显示名可通过 `FEISHU_OPERATOR_NAMES` 配置。
 
 也可用 `feishu-serve` 接收 HTTP 回调。设置 `FEISHU_VERIFICATION_TOKEN`，将飞书的 HTTPS 回调转发到本机 `127.0.0.1:8765` 的 `POST /webhooks/feishu`。启用加密回调时还需设置 `FEISHU_ENCRYPT_KEY` 并安装 `cryptography`。
 

@@ -14,7 +14,9 @@ SYSTEM_PROMPT = """你是内部知识问答助手，用当前项目与时点的�
 {"status":"answer","topic_ref":"候选证据ID","answer":"简明中文回答","amount":null,"unit":null,
  "citations":["候选证据ID"],"quotes":[{"ref":"候选证据ID","quote":"逐字摘录"}]}
 topic_ref 选与实际所问事项最相关的条款，而非一般治理条款。回答时它必须是主要引用之一。
-只有 SOP 和 policy 可作为当前规则。会议纪要和群聊可作为待确认线索。
+信源权重依次为正式规则（4）、会议纪要（3）、群聊讨论（2）、历史案例（1）。
+只有适用且已生效的 SOP 和 policy 可作为当前规则。会议纪要和群聊只用于解释提议或指引复核，
+历史案例只补充当时背景，不能把个案中的金额、时限或处置当作当前规则。
 只回答所问的口径，用户没有询问时省略会议和群聊里的额外数字。
 项目限时例外仅按条款中列出的适用条件覆盖通用规则。
 缺少会改变答案的关键条件时，status=clarify，只问缺的条件，不先报金额。
@@ -23,6 +25,13 @@ topic_ref 选与实际所问事项最相关的条款，而非一般治理条款�
 可执行的报销金额用整数 amount，unit 只写 单、场、车、人/日 等。数字是数量而非金额时，
 例如每批抽查 9 单，amount 和 unit 都用 null，数量写在 answer 中。
 clarify 和 need_evidence 的 amount、unit 用 null。"""
+
+GROUP_ANSWER_PROMPT = """
+群答复只给当前适用的结论。问能否报销或谁审批时，直接说明结论或审批角色，
+amount 和 unit 填 null，省略提问里的金额。需要说明审批门槛时，只保留引文明示的金额。
+问报销额度时，answer 只写当前条件下适用的金额和单位，勿复述不适用的其他额度。
+只引用直接支持结论的正文段落，标题和编号不能作为规则依据。"""
+
 
 JSON_KEYS = re.compile(
     r'"(?:\\.|[^"\\])*"|(?<=[{,])(\s*)(status|topic_ref|answer|amount|unit|citations|quotes|ref|quote)(?=\s*:)'
@@ -44,7 +53,7 @@ def _decode(content):
 class GroundedChatModel(ChatModel):
     def generate(self, trace, context, evidence, correction=None):
         messages = [
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": SYSTEM_PROMPT + (GROUP_ANSWER_PROMPT if context.get("group_qa") else "")},
             {
                 "role": "user",
                 "content": json.dumps(

@@ -55,8 +55,13 @@ function CitationDetail({ citation }: { citation: ResolvedCitation }) {
     <header>
       <span className="source-space"><FileText size={14} />{citation.space_name}</span>
       <h3>{raw?.source ?? citation.title}</h3>
-      <p>{citation.starts && <>生效于 {readableTime(citation.starts)}</>}
-        {citation.ends && <>　截止 {readableTime(citation.ends)}</>}</p>
+      <span className="badge neutral">{citation.source_label} · 权重 {citation.source_weight}/4</span>
+      {citation.feishu_url && <p><a href={citation.feishu_url} target="_blank" rel="noreferrer">打开飞书原文</a>
+        {citation.feishu_revision !== null && citation.feishu_revision !== undefined && <> · 索引版本 {citation.feishu_revision}</>}</p>}
+      <p>{citation.source_weight === 4
+        ? <>{citation.starts && <>生效于 {readableTime(citation.starts)}</>}
+          {citation.ends && <>　截止 {readableTime(citation.ends)}</>}</>
+        : <>记录于 {citation.recorded_on} · 参考线索</>}</p>
     </header>
     <DocumentExcerpt text={content} start={start} end={end} quote={raw?.quote ?? (start === undefined ? citation.body : undefined)} />
     {raw && raw.quote !== citation.body && <div className="approved-copy"><strong>负责人核准的条款</strong><p>{citation.body}</p></div>}
@@ -288,9 +293,9 @@ export function QaWorkbench({ meta, actor, workspace, asOf, release, mode, onSyn
     {inspector && inspectedTurn && <Dialog title={inspector.kind === 'trace' ? '回答详情' : '规则依据'} onClose={() => setInspector(undefined)}>
       {inspector.kind === 'source' && selectedSource ? <div className="form-stack">
         {sources.length > 1 && <div className="source-options" aria-label="引用条款">
-          {sources.map((source, index) => <button className="pill-button" key={source.ref}
+          {sources.map((source) => <button className="pill-button" key={source.ref}
             aria-pressed={selectedSource.ref === source.ref} onClick={() => setInspector({ ...inspector, ref: source.ref })}>
-            {index + 1}　{source.title}{inspectedTurn.response.result.advisory_citations?.includes(source.ref) ? '（参考）' : ''}
+            {source.title} · {source.source_label} {source.source_weight}/4
           </button>)}
         </div>}
         <CitationDetail key={selectedSource.ref} citation={selectedSource} />

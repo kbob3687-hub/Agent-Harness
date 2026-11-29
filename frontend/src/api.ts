@@ -40,11 +40,13 @@ async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
 export const api = {
   getMeta: () => request<MetaResponse>('/api/meta'),
 
-  getFeishuChanges: (actor: string, workspace: string) =>
-    request<FeishuFeed>('/api/feishu/changes?' + new URLSearchParams({ actor, workspace })),
+  getFeishuChanges: (actor: string, workspace: string, change?: number) =>
+    request<FeishuFeed>('/api/feishu/changes?' + new URLSearchParams(
+      change === undefined ? { actor, workspace } : { actor, workspace, change: String(change) },
+    )),
 
   bindFeishuDocument: (actor: string, workspace: string, url: string) =>
-    request<{ document: string; title: string; revision: number }>('/api/feishu/documents', {
+    request<{ document: string; title: string; revision: number; indexed_blocks: number; subscribed: boolean }>('/api/feishu/documents', {
       method: 'POST', body: JSON.stringify({ actor, workspace, url }),
     }),
 
@@ -130,6 +132,12 @@ export const api = {
     unit?: string;
   }) =>
     request<{ run_id: string; result: Record<string, unknown> }>('/api/review/approve', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  decideFeedback: (payload: { actor: string; candidate: number; revision: number; decision: 'approve' | 'reject' }) =>
+    request<{ result: Record<string, unknown> }>('/api/review/feedback-decision', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),

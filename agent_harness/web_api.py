@@ -10,7 +10,7 @@ from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
 from threading import Lock
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import FastAPI, HTTPException, Header
 from fastapi.staticfiles import StaticFiles
@@ -18,10 +18,13 @@ from pydantic import BaseModel, Field
 
 from .embeddings import BgeEmbedder
 from .feishu import FeishuClient, FeishuError, bind, change_for_review, recent_changes, stage_review
+from .feishu_bot import DEMO_PREFIX, authorized_group, group_answer, group_demo_answer
+from .feishu_feedback import decide as decide_feishu_feedback
 from .grounded_model import GroundedChatModel
 from .harness import Harness, ROOT, execute, instant
 from .model_client import ChatModel
 from .raw_ingest import ExtractionModel, MAX_FILE_BYTES, stage_sources
+from .source_authority import source_authority
 from .tool_agent import ToolCallingChatModel
 
 DB_PATH = Path(os.environ.get("AGENT_HARNESS_DB", ROOT / "local.sqlite3"))
@@ -214,6 +217,9 @@ def _enrich_citations(
             (ref,),
         ).fetchone()
         doc_info = _read_source_text(row["doc"], h, db)
+        source = db.execute(
+            "SELECT url,revision FROM feishu_indexed_sources WHERE indexed_doc=?", (row["doc"],)
+        ).fetchone()
         items.append(
             {
                 "ref": row["ref"],
@@ -228,6 +234,9 @@ def _enrich_citations(
                 "ends": row["ends"],
                 "replaces": row["replaces"],
                 "source_type": row["source_type"],
+                **source_authority(row["source_type"]),
+                "feishu_url": source["url"] if source else None,
+                "feishu_revision": source["revision"] if source else None,
                 "visibility": row["visibility"],
                 "recorded_on": row["recorded_on"],
                 "digest": row["digest"],
@@ -354,7 +363,25 @@ def get_meta(x_deepseek_key: str | None = Header(default=None)):
 
 
 @app.post("/api/ask")
-def post_ask(req: AskRequest, x_deepseek_key: str | None = Header(default=None)):
+def post_ask(
+    req: AskRequest,
+    x_deepseek_key: str | None = Header(default=None),
+    x_feishu_group_id: Annotated[str | None, Header()] = None,
+    x_feishu_group_token: Annotated[str | None, Header()] = None,
+):
+    if x_feishu_group_id is not None or x_feishu_group_token is not None:
+        if not authorized_group(x_feishu_group_id, x_feishu_group_token):
+            raise HTTPException(status_code=403, detail="飞书群问答凭据无效。")
+        if (match := DEMO_PREFIX.match(req.question)) and (pack := os.environ.get("FEISHU_GROUP_DEMO_PACK")):
+            with closing(sqlite3.connect(Path(pack) / "group.sqlite3", timeout=10)) as db:
+                h = Harness(db, pack=Path(pack))
+                if key := os.environ.get("FEISHU_GROUP_DEMO_API_KEY", "").strip():
+                    with closing(ToolCallingChatModel.connect(key)) as model:
+                        h.model = model
+                        return {"result": group_demo_answer(h, req.question[match.end():2000])}
+                return {"result": group_demo_answer(h, req.question[match.end():2000])}
+        with closing(_ensure_db()) as db:
+            return {"result": group_answer(Harness(db), req.question[:2000])}
     api_key = _resolve_api_key(x_deepseek_key)
     mode = req.mode
     if mode not in MODES:
@@ -659,9 +686,9 @@ def get_review_samples():
 
 
 @app.get("/api/feishu/changes")
-def get_feishu_changes(actor: str, workspace: str):
+def get_feishu_changes(actor: str, workspace: str, change: int | None = None):
     with closing(_ensure_db()) as db:
-        result = recent_changes(Harness(db), actor, workspace)
+        result = recent_changes(Harness(db), actor, workspace, change)
         if result is None:
             raise HTTPException(status_code=403, detail="当前没有该项目的访问权限。")
         return result
@@ -830,6 +857,25 @@ def post_review_publish(req: PublishCandidateRequest):
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"run_id": trace["run_id"], "result": trace["result"], "events": trace["events"]}
+
+
+class FeedbackDecisionRequest(PublishCandidateRequest):
+    decision: Literal["approve", "reject"]
+
+
+@app.post("/api/review/feedback-decision")
+def post_feedback_decision(req: FeedbackDecisionRequest):
+    with closing(_ensure_db()) as db:
+        h = Harness(db)
+        try:
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                result = decide_feishu_feedback(h, req.actor, req.candidate, req.revision, req.decision)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"result": result}
 
 
 @app.get("/api/eval/summary")

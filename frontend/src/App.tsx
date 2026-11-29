@@ -7,10 +7,21 @@ import { RuleTimeline } from './components/RuleTimeline'
 import { EvalWorkbench } from './components/EvalWorkbench'
 import type { MetaResponse, TicketItem } from './types'
 
+function initialGovernanceLink() {
+  const query = new URLSearchParams(window.location.search)
+  if (query.get('tab') !== 'governance' || query.get('workspace') !== 'qinghe') return null
+  const positiveId = (name: string) => {
+    const id = Number(query.get(name))
+    return Number.isSafeInteger(id) && id > 0 ? id : undefined
+  }
+  return { workspace: 'qinghe', change: positiveId('change'), candidate: positiveId('candidate') }
+}
+
 function App() {
+  const [governanceLink] = useState(initialGovernanceLink)
   const [meta, setMeta] = useState<MetaResponse | null>(null)
   const [error, setError] = useState('')
-  const [tab, setTab] = useState<ActiveTab>('qa')
+  const [tab, setTab] = useState<ActiveTab>(governanceLink ? 'governance' : 'qa')
   const [actor, setActor] = useState('dual')
   const [workspace, setWorkspace] = useState('qinghe')
   const [asOf, setAsOf] = useState('2026-11-22T10:00:00+08:00')
@@ -89,6 +100,8 @@ function App() {
         </div>
         {meta && tab === 'governance' && <ReviewWorkbench key={actor + workspace}
           meta={meta} actor={actor} workspace={workspace} mode={mode} tickets={workspaceTickets}
+          focusChange={workspace === governanceLink?.workspace ? governanceLink.change : undefined}
+          focusCandidate={workspace === governanceLink?.workspace ? governanceLink.candidate : undefined}
           ticketError={ticketState?.actor === actor ? ticketState.error : undefined}
           onTicketsChanged={refreshTickets} onPublish={refresh} />}
         {meta && tab === 'timeline' && <RuleTimeline actor={actor} workspace={workspace} asOf={asOf}

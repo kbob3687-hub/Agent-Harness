@@ -1,0 +1,32 @@
+[
+  {
+    "id": "Q08", "path": "corpus/R0/Q08.md", "title": "青禾联展物料例会 · ASR 整理稿",
+    "space": "qinghe", "source_type": "minutes", "owner": "林岚",
+    "recorded_on": "2026-11-19", "visibility": "space_member", "release": "R0"
+  },
+  {
+    "id": "Q09", "path": "corpus/R0/Q09.md", "title": "青禾展务群 · 物料询价讨论片段",
+    "space": "qinghe", "source_type": "chat", "owner": "林岚",
+    "recorded_on": "2026-11-20", "visibility": "space_member", "release": "R0"
+  },
+  {
+    "id": "Q10", "path": "corpus/R0/Q10.md", "title": "青禾南馆联展 · 物料超支历史复盘",
+    "space": "qinghe", "source_type": "case", "owner": "林岚",
+    "recorded_on": "2026-10-30", "visibility": "space_member", "release": "R0"
+  },
+  {
+    "id": "Y06", "path": "corpus/R0/Y06.md", "title": "云帆联展履约会 · ASR 整理稿",
+    "space": "yunfan", "source_type": "minutes", "owner": "周予",
+    "recorded_on": "2026-11-19", "visibility": "space_member", "release": "R0"
+  },
+  {
+    "id": "Y07", "path": "corpus/R0/Y07.md", "title": "云帆场务群 · 物料席位讨论片段",
+    "space": "yunfan", "source_type": "chat", "owner": "周予",
+    "recorded_on": "2026-11-20", "visibility": "space_member", "release": "R0"
+  },
+  {
+    "id": "Y08", "path": "corpus/R0/Y08.md", "title": "云帆东馆联展 · 雨季应急采购历史复盘",
+    "space": "yunfan", "source_type": "case", "owner": "周予",
+    "recorded_on": "2026-10-30", "visibility": "space_member", "release": "R0"
+  }
+]

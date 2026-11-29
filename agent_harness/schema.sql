@@ -58,6 +58,10 @@ CREATE TABLE IF NOT EXISTS feishu_blocks(
   document TEXT NOT NULL REFERENCES feishu_documents, block_id TEXT NOT NULL,
   position INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(document,block_id)
 );
+CREATE TABLE IF NOT EXISTS feishu_indexed_sources(
+  document TEXT PRIMARY KEY REFERENCES feishu_documents, indexed_doc TEXT NOT NULL UNIQUE REFERENCES docs,
+  revision INTEGER NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS feishu_batches(
   id INTEGER PRIMARY KEY, document TEXT NOT NULL REFERENCES feishu_documents,
   from_revision INTEGER NOT NULL, to_revision INTEGER NOT NULL,
@@ -88,4 +92,23 @@ CREATE TABLE IF NOT EXISTS feishu_bot_messages(
   message_id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, question TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
   ready_at REAL NOT NULL, last_error TEXT
+);
+CREATE TABLE IF NOT EXISTS feishu_rule_reviews(
+  change_id INTEGER PRIMARY KEY REFERENCES feishu_changes,
+  candidate INTEGER NOT NULL UNIQUE REFERENCES raw_candidates,
+  family TEXT NOT NULL, amount INTEGER, unit TEXT,
+  notified_at TEXT, attempts INTEGER NOT NULL DEFAULT 0, ready_at REAL NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS feishu_answer_context(
+  message_id TEXT PRIMARY KEY REFERENCES feishu_bot_messages,
+  ref TEXT NOT NULL REFERENCES chunks(ref),
+  shared_source TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS feishu_feedback(
+  id INTEGER PRIMARY KEY, message_id TEXT NOT NULL REFERENCES feishu_answer_context,
+  reporter TEXT NOT NULL, correction TEXT NOT NULL, evidence TEXT NOT NULL,
+  candidate INTEGER UNIQUE REFERENCES raw_candidates, verification TEXT,
+  decision TEXT, regression TEXT, notified_at TEXT,
+  notify_after REAL NOT NULL DEFAULT 0,
+  UNIQUE(message_id,reporter,correction,evidence)
 );

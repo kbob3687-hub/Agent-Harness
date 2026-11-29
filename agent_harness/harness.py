@@ -12,6 +12,7 @@ from uuid import uuid4
 
 from .followup import recognize
 from . import hybrid
+from .source_authority import source_authority
 
 PACKAGE = Path(__file__).resolve().parent
 ROOT = PACKAGE.parent
@@ -74,6 +75,8 @@ def build_hash():
                 "tool_agent.py",
                 "review.py",
                 "feishu.py",
+                "feishu_rules.py",
+                "feishu_feedback.py",
                 "feishu_webhook.py",
             )
         )
@@ -156,10 +159,52 @@ class Harness:
         raw = (pack / "config/manifest.json").read_bytes()
         self.manifest_hash = sha(raw)
         self.m = json.loads(raw)
+        media_path = pack / "config/source_media.json"
+        media_ids = []
+        base_hash = self.manifest_hash
+        if media_path.is_file():
+            media_raw = media_path.read_bytes()
+            media = json.loads(media_raw)
+            media_ids = [doc["id"] for doc in media]
+            base_ids = {doc["id"] for doc in self.m["documents"]}
+            if (len(set(media_ids)) != len(media_ids) or base_ids.intersection(media_ids)
+                    or any(doc["release"] != "R0" or doc["source_type"] not in ("minutes", "chat", "case")
+                           for doc in media)):
+                raise ValueError("多信源清单只能向 R0 追加独立的参考材料")
+            self.m["documents"].extend(media)
+            self.m["releases"]["R0"]["documents"].extend(media_ids)
+            self.manifest_hash = sha(raw + b"\x00" + media_raw)
         self.docs = {d["id"]: d for d in self.m["documents"]}
+        if media_ids:
+            self._add_media_sources(base_hash, media_ids)
+        projects_path = pack / "config/feishu_projects.json"
+        if projects_path.is_file():
+            projects = json.loads(projects_path.read_text("utf-8"))
+            self.m["spaces"].update(projects["spaces"])
+            self.m["actors"].update(projects["actors"])
+            for actor, spaces in projects["memberships"].items():
+                self.m["actors"][actor]["member"].extend(spaces)
         self._backfill_print_limits()
         with self.db:
             hybrid.index_windows(self.db, TZ, instant)
+
+    def _add_media_sources(self, base_hash, media_ids):
+        """Add the sample references to a database built from this exact base manifest."""
+        exists = "SELECT seq FROM releases WHERE name='R0' AND manifest_sha=?"
+        if not self.db.execute(exists, (base_hash,)).fetchone():
+            return
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            base = self.db.execute(exists, (base_hash,)).fetchone()
+            if not base or self.db.execute(
+                "SELECT 1 FROM releases WHERE manifest_sha<>? LIMIT 1", (base_hash,)
+            ).fetchone():
+                return
+            trace = Trace("local_admin", "ingest", {"release": "R0", "reason": "source_media"})
+            self._load_documents("R0", base["seq"], media_ids, trace)
+            self.db.execute("UPDATE releases SET manifest_sha=? WHERE manifest_sha=?",
+                            (self.manifest_hash, base_hash))
+            trace.finish(self.db, status="indexed", release="R0", documents=media_ids)
 
     def review_import(self, actor, workspace, source, artifact):
         from .review import import_artifact
@@ -192,6 +237,10 @@ class Harness:
     def doc_title(self, doc):
         if doc in self.docs:
             return self.docs[doc]["title"]
+        if source := self.db.execute(
+            "SELECT title FROM feishu_indexed_sources WHERE indexed_doc=?", (doc,)
+        ).fetchone():
+            return source["title"]
         row = self.db.execute(
             "SELECT r.source FROM raw_candidates r JOIN chunks c ON c.ref=r.published_ref WHERE c.doc=?",
             (doc,),
@@ -281,6 +330,9 @@ class Harness:
             (name, self.manifest_hash),
         )
         seq = self._release(name)["seq"]
+        self._load_documents(name, seq, ids, trace)
+
+    def _load_documents(self, name, seq, ids, trace):
         for doc_id in ids:
             d = self.docs[doc_id]
             if d["release"] != name:
@@ -409,10 +461,31 @@ class Harness:
         ).fetchall()
 
     def _evidence(self, row):
-        return {
+        evidence = {
             key: row[key]
             for key in ("ref", "space", "source_type", "recorded_on", "body")
         }
+        return {**evidence, **source_authority(row["source_type"])}
+
+    def _source_lookup(self, trace, actor, workspace, snap, term, group_refs):
+        project, scope_status = self._scope(actor, workspace, term)
+        trace.log("scope", decision=scope_status, project=project)
+        if scope_status != "ok":
+            message = "当前无访问权限。" if scope_status == "deny" else "请指定要查询的项目。"
+            return trace.finish(self.db, status=scope_status, answer=message, citations=[])
+        scope, params = self._readable(actor, snap["seq"], project)
+        scope += " AND EXISTS (SELECT 1 FROM feishu_indexed_sources s WHERE s.indexed_doc=d.id)"
+        if group_refs is not None:
+            placeholders = ",".join("?" for _ in group_refs) or "NULL"
+            scope += f" AND d.visibility='space_member' AND c.ref IN ({placeholders})"
+        rows = self._rank(term, scope, (*params, *(group_refs or ())))[:3]
+        trace.log("feishu_baseline_lookup", evidence_ids=[row["ref"] for row in rows])
+        if not rows:
+            return trace.finish(self.db, status="need_evidence", space=project, citations=[],
+                                answer="没有找到匹配的飞书原文，请补充文档名或关键词。")
+        return trace.finish(self.db, status="answer", space=project, reference_only=True,
+                            citations=[row["ref"] for row in rows],
+                            answer="飞书原文摘录\n" + "\n\n".join(row["body"][:400] for row in rows))
 
     def _answer_receipt(self, trace, answer, actor, project, release_seq, at, question, rows=None):
         family = "receipt"
@@ -474,34 +547,37 @@ class Harness:
         )
         return answer("answer", row["body"], [row["ref"]], family=family)
 
-    def _explain_proposals(self, trace, question, rows, project, family, as_of, value):
+    def _advisory_amounts(self, trace, question, rows, project, family, as_of, value):
         amounts = {int(item) for item in MENTIONED_AMOUNT.findall(question)} - {value}
         if not amounts:
             return []
-        proposals = []
-        for row in rows:
+        advisory = []
+        for row in sorted(rows, key=lambda item: -source_authority(item["source_type"])["source_weight"]):
+            kind = row["source_type"]
             if (
                 row["space"] != project
-                or row["source_type"] not in ("chat", "minutes")
+                or kind not in ("chat", "minutes", "case")
                 or row["recorded_on"] > as_of[:10]
-                or not PROPOSAL_LANGUAGE.search(row["body"])
+                or (kind != "case" and not PROPOSAL_LANGUAGE.search(row["body"]))
             ):
                 continue
             matches = sorted(
                 amounts & {int(item) for item in MENTIONED_AMOUNT.findall(row["body"])}
             )
             if matches:
-                proposals.append((row["ref"], matches))
+                advisory.append((row["ref"], matches, kind))
                 trace.log(
                     "advisory_evidence",
                     ref=row["ref"],
                     source_sha256=row["digest"],
                     quote=row["body"],
                     amounts=matches,
-                    authority="proposal",
+                    authority="historical_case" if kind == "case" else "proposal",
                     family=family,
+                    source_type=kind,
+                    **source_authority(kind),
                 )
-        return proposals
+        return advisory
 
     def _prior_intent(self, actor, run_id, mode):
         row = self.db.execute(
@@ -694,8 +770,9 @@ class Harness:
         mode="template",
         history=(),
         continue_from=None,
+        group_refs=None,
     ):
-        from .feishu import answer_history, is_history_question
+        from .feishu import SOURCE_LOOKUP, answer_history, is_history_question
 
         if mode not in ("bare", "rag") and is_history_question(question):
             trace = Trace(actor, "ask", dict(question=question, workspace=workspace, as_of=as_of, mode=mode))
@@ -720,6 +797,8 @@ class Harness:
             "as_of": at,
             "workspace": self.m["spaces"].get(workspace, {}).get("name"),
         }
+        if match := SOURCE_LOOKUP.match(question):
+            return self._source_lookup(tr, actor, workspace, snap, question[match.end():], group_refs)
         if mode != "template" and self.model is None:
             raise ValueError("此模式需要配置模型")
         if history:
@@ -730,7 +809,7 @@ class Harness:
             return self._baseline(tr, actor, workspace, snap, context, mode)
         if mode in ("auto", "hybrid", "scoped_bm25", "tool_agent"):
             return hybrid.ask(
-                self, tr, snap, actor, workspace, question, at, mode, continue_from, UNITS
+                self, tr, snap, actor, workspace, question, at, mode, continue_from, UNITS, group_refs
             )
 
         topics = [
@@ -784,6 +863,16 @@ class Harness:
             return answer("deny", "当前无访问权限。")
         if receipt and scope_status != "clarify":
             return self._answer_receipt(tr, answer, actor, project, snap["seq"], at, question)
+        if scope_status == "ok" and not resumed and len(topics) <= 1:
+            from .feishu_rules import match_published_rule, without_topic_aliases
+
+            generic_query = without_topic_aliases(question, topics[0] if topics else None)
+            matches = match_published_rule(self, actor, project, snap["seq"], at, generic_query)
+            if len(matches) == 1:
+                rule = matches[0]
+                return answer("answer", rule["body"], [rule["ref"]], family=rule["family"])
+            if matches:
+                return answer("clarify", "有多条相关规则，请补充具体事项。")
         if resumed:
             tr.log(
                 "resume_intent",
@@ -897,6 +986,7 @@ class Harness:
                 "rule_check",
                 ref=r["ref"],
                 source_type=r["source_type"],
+                **source_authority(r["source_type"]),
                 valid_from=r["starts"],
                 replaces=r["replaces"],
                 decision=reason,
@@ -997,7 +1087,8 @@ class Harness:
         refs = [r["ref"]]
         renderer = "local_template"
         fields = {}
-        tr.log("evidence", ref=r["ref"], source_sha256=r["digest"], quote=r["body"])
+        tr.log("evidence", ref=r["ref"], source_sha256=r["digest"], quote=r["body"],
+               source_type=r["source_type"], **source_authority(r["source_type"]))
         if mode == "harness":
             self.db.commit()
             selected = {**self._evidence(r), "valid_from": r["starts"]}
@@ -1038,14 +1129,17 @@ class Harness:
             msg = f"按 {at[:19].replace('T', ' ')}（北京时间）的口径，{msg}"
         if family == "ride":
             msg += "同一车次不按人头叠加。"
-        proposals = self._explain_proposals(
+        advisory = self._advisory_amounts(
             tr, question, rows, project, family, at, value
         )
-        if proposals:
-            advisory_refs = [ref for ref, _ in proposals]
-            for ref, amounts in proposals:
+        if advisory:
+            advisory_refs = [ref for ref, _, _ in advisory]
+            for ref, amounts, kind in advisory:
                 values = "、".join(f"{amount} 元" for amount in amounts)
-                msg += f"{ref} 中的 {values} 仍是提议或讨论，未作为现行额度。"
+                if kind == "case":
+                    msg += f"{ref} 中的 {values} 是当次支出，仅供复盘参考。"
+                else:
+                    msg += f"{ref} 中的 {values} 仍是提议或讨论，未作为现行额度。"
             fields.update(decisive_citations=refs, advisory_citations=advisory_refs)
             refs = refs + advisory_refs
         return answer(
