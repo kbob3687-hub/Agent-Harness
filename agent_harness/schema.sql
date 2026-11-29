@@ -99,3 +99,16 @@ CREATE TABLE IF NOT EXISTS feishu_rule_reviews(
   family TEXT NOT NULL, amount INTEGER, unit TEXT,
   notified_at TEXT, attempts INTEGER NOT NULL DEFAULT 0, ready_at REAL NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS feishu_answer_context(
+  message_id TEXT PRIMARY KEY REFERENCES feishu_bot_messages,
+  ref TEXT NOT NULL REFERENCES chunks(ref),
+  shared_source TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS feishu_feedback(
+  id INTEGER PRIMARY KEY, message_id TEXT NOT NULL REFERENCES feishu_answer_context,
+  reporter TEXT NOT NULL, correction TEXT NOT NULL, evidence TEXT NOT NULL,
+  candidate INTEGER UNIQUE REFERENCES raw_candidates, verification TEXT,
+  decision TEXT, regression TEXT, notified_at TEXT,
+  notify_after REAL NOT NULL DEFAULT 0,
+  UNIQUE(message_id,reporter,correction,evidence)
+);

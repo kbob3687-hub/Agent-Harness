@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 from .embeddings import BgeEmbedder
 from .feishu import FeishuClient, FeishuError, bind, change_for_review, recent_changes, stage_review
 from .feishu_bot import authorized_group, group_answer
+from .feishu_feedback import decide as decide_feishu_feedback
 from .grounded_model import GroundedChatModel
 from .harness import Harness, ROOT, execute, instant
 from .model_client import ChatModel
@@ -848,6 +849,25 @@ def post_review_publish(req: PublishCandidateRequest):
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"run_id": trace["run_id"], "result": trace["result"], "events": trace["events"]}
+
+
+class FeedbackDecisionRequest(PublishCandidateRequest):
+    decision: Literal["approve", "reject"]
+
+
+@app.post("/api/review/feedback-decision")
+def post_feedback_decision(req: FeedbackDecisionRequest):
+    with closing(_ensure_db()) as db:
+        h = Harness(db)
+        try:
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                result = decide_feishu_feedback(h, req.actor, req.candidate, req.revision, req.decision)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"result": result}
 
 
 @app.get("/api/eval/summary")

@@ -76,6 +76,7 @@ def build_hash():
                 "review.py",
                 "feishu.py",
                 "feishu_rules.py",
+                "feishu_feedback.py",
                 "feishu_webhook.py",
             )
         )

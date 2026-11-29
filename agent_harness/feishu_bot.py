@@ -97,6 +97,12 @@ def _shared_refs(h, shared, documents, project):
                                AND d.space IN (?, 'team')""", (project,)):
         if row["id"] in documents:
             refs[row["published_ref"]] = ("docx:" + row["id"], row)
+    for row in h.db.execute("""SELECT r.published_ref,a.shared_source FROM feishu_feedback f
+                               JOIN raw_candidates r ON r.id=f.candidate JOIN feishu_answer_context a
+                               ON a.message_id=f.message_id JOIN feishu_bot_messages m ON m.message_id=f.message_id
+                               WHERE f.decision='published' AND m.chat_id=?""", (os.getenv("FEISHU_GROUP_ID"),)):
+        if row["shared_source"] in shared:
+            refs[row["published_ref"]] = (row["shared_source"], "feedback")
     return refs
 
 
@@ -176,7 +182,7 @@ def group_answer(h, question):
         if not refs:
             return unavailable
         citations, change_ids = [], []
-        titles = {}
+        titles, share_keys, feedback_refs = {}, {}, set()
         for ref in refs:
             row = db.execute(
                 """SELECT d.id,d.space,d.source_type,d.visibility,c.body,
@@ -188,13 +194,17 @@ def group_answer(h, question):
                 return unavailable
             if ref not in visible:
                 return unavailable
-            _, origin = visible[ref]
+            share_keys[ref], origin = visible[ref]
             title, url = h.doc_title(row["id"]), None
-            if origin is not None:
+            if origin == "feedback":
+                title = "用户反馈 · 负责人核准"
+            elif origin is not None:
                 title, url = origin["title"], origin["url"]
                 if "change_id" in origin.keys():
                     change_ids.append(origin["change_id"])
             titles[ref] = title
+            if not reference_only and row["space"] == project == WORKSPACE:
+                feedback_refs.add(ref)
             paragraph = None
             if url:
                 doc = document_id(url)
@@ -215,9 +225,12 @@ def group_answer(h, question):
         if drafts:
             answer = "当前生效\n" + answer
         change_id = drafts[0]["change_id"] if drafts else next(iter(change_ids), None)
+        decisive = result.get("decisive_citations") or result.get("citations") or []
+        feedback = ({"ref": decisive[0], "shared_source": share_keys[decisive[0]]}
+                    if len(decisive) == 1 and decisive[0] in feedback_refs else None)
         return dict(answer=answer, amount=result.get("amount"), unit=result.get("unit"),
                     as_of=as_of, citations=citations, pending=drafts, change_id=change_id,
-                    tool_rounds=tool_rounds, project=names[project], workspace=project,
+                    feedback=feedback, tool_rounds=tool_rounds, project=names[project], workspace=project,
                     reference_only=reference_only)
     finally:
         # Group questions do not create project tickets or surface internal traces.
@@ -236,7 +249,7 @@ def _ask_backend(chat_id, question):
         return json.load(response)["result"]
 
 
-def _card(result):
+def _card(result, message_id=None):
     def text(content):
         return {"tag": "plain_text", "content": INTERNAL_REF.sub("相关条款", content)}
 
@@ -292,6 +305,9 @@ def _card(result):
         url = urlunsplit((base.scheme, base.netloc, base.path or "/", urlencode(params), anchor))
         actions.append({"tag": "button", "type": "default", "text": text("🔍 查看工作台 Diff 与 Trace"),
                         "url": url})
+    if message_id and result.get("feedback"):
+        actions.append({"tag": "button", "type": "default", "text": text("🚩 反馈有误"),
+                        "value": {"action": "open_rule_feedback", "message_id": message_id}})
     if actions:
         elements.append({"tag": "action", "actions": actions})
     return {"config": {"wide_screen_mode": True, "update_multi": False},
@@ -315,7 +331,14 @@ def process_message(db, client):
                            (row["message_id"],))
             return True
         result = _ask_backend(row["chat_id"], row["question"])
-        client.reply_card(row["message_id"], _card(result))
+        if feedback := result.get("feedback"):
+            with db:
+                db.execute(
+                    """INSERT INTO feishu_answer_context(message_id,ref,shared_source) VALUES(?,?,?)
+                       ON CONFLICT(message_id) DO NOTHING""",
+                    (row["message_id"], feedback["ref"], feedback["shared_source"]),
+                )
+        client.reply_card(row["message_id"], _card(result, row["message_id"]))
         with db:
             db.execute("UPDATE feishu_bot_messages SET status='sent',last_error=NULL WHERE message_id=?",
                        (row["message_id"],))

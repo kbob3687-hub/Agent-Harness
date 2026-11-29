@@ -223,9 +223,16 @@ export interface RawCandidate {
     proposed_effective_from?: string;
     effective_candidate?: string | null;
     topic_hint?: string;
+    question?: string;
+    evidence?: string;
+    verification?: { status: string; text: string };
+    suggested_rule?: string;
+    suggested_family?: string;
+    suggested_amount?: number | null;
+    suggested_unit?: string;
   };
   imported_by: string;
-  state: 'pending' | 'approved' | 'published';
+  state: 'pending' | 'approved' | 'published' | 'rejected';
   revision: number;
   approval: {
     project?: string;
@@ -240,6 +247,7 @@ export interface RawCandidate {
   published_ref: string | null;
   is_owner: boolean;
   full_text: string;
+  regression?: { question: string; answer: string; run_id: string };
 }
 
 export interface EvalSummaryResponse {

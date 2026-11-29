@@ -21,6 +21,7 @@ from agent_harness.feishu import (
 from agent_harness.feishu_webhook import PATH, _socket_dispatcher, create_server, verify_callback
 from agent_harness.feishu_bot import UNAVAILABLE, enqueue_message, group_answer, process_message
 from agent_harness.feishu_rules import approve_from_card, send_due_cards, stage_changes
+from agent_harness.feishu_feedback import decide, feedback_action, notify_decisions, process_feedback, verify_evidence
 from agent_harness.harness import Harness, execute, instant, tokens
 
 
@@ -157,6 +158,7 @@ class FeishuFlowTests(unittest.TestCase):
             result = group_answer(self.harness, question)
             self.assertTrue(result["reference_only"])
             self.assertEqual(result["citations"][0]["url"], URL)
+            self.assertIsNone(result["feedback"])
 
     def test_rebind_indexes_legacy_baseline_even_if_subscription_fails(self):
         doc = "old_doc"
@@ -311,6 +313,22 @@ class FeishuFlowTests(unittest.TestCase):
             response = dispatcher.do_without_validation(json.dumps(action).encode())
         self.assertEqual(response.toast.type, "success")
         self.assertEqual(response.card.type, "raw")
+        with self.db:
+            self.db.execute(
+                """INSERT INTO feishu_bot_messages(message_id,chat_id,question,status,ready_at)
+                   VALUES('om_sdk_feedback','oc_test',?,'sent',0)""", (QUESTION,),
+            )
+            self.db.execute("INSERT INTO feishu_answer_context VALUES('om_sdk_feedback','Q01#kit','Q01')")
+        action["event"]["context"] = {"open_chat_id": "oc_test"}
+        action["event"]["action"] = {
+            "value": {"action": "submit_rule_feedback", "message_id": "om_sdk_feedback"},
+            "form_value": {"correction": "400 元/场", "evidence": "测试会议"},
+        }
+        with patch.dict("os.environ", {"FEISHU_GROUP_ID": "oc_test"}):
+            response = dispatcher.do_without_validation(json.dumps(action).encode())
+        self.assertEqual(response.toast.type, "success")
+        self.assertEqual(self.db.execute("SELECT evidence FROM feishu_feedback").fetchone()[0], "测试会议")
+
     def test_group_question_uses_authorized_project_and_deduplicates(self):
         try:
             from fastapi.testclient import TestClient
@@ -547,6 +565,84 @@ class FeishuFlowTests(unittest.TestCase):
                 self.assertEqual(result["tool_rounds"], 3)
                 self.assertEqual([c["body"] for c in result["citations"]], [body])
                 self.assertEqual(result["pending"], [])
+
+    def test_feedback_verifier_rejects_a_quote_with_the_old_amount(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        model = Mock(config={}, api_error_type=RuntimeError)
+        completion = model.client.chat.completions.create.return_value
+        row = {"space": "qinghe", "question": QUESTION, "correction": "改成 400 元/场",
+               "evidence": "青禾补贴通知第 2 段"}
+        with patch.dict("os.environ", {
+            "DEEPSEEK_API_KEY": "mock-model", "FEISHU_GROUP_SHARED_DOCS": "docx:qinghe_doc",
+        }), patch("agent_harness.feishu_feedback.ChatModel.connect", return_value=model):
+            completion.choices = [SimpleNamespace(message=SimpleNamespace(content=json.dumps(
+                {"status": "supported", "quote": BEFORE}
+            )))]
+            self.assertEqual(verify_evidence(self.harness, row)["status"], "unverified")
+            replacement = BEFORE.replace("300", "400")
+            with self.db:
+                self.db.execute("UPDATE feishu_blocks SET body=? WHERE block_id='kit'", (replacement,))
+            completion.choices[0].message.content = json.dumps({"status": "supported", "quote": replacement})
+            self.assertEqual(verify_evidence(self.harness, row), {"status": "supported", "text": replacement})
+
+    def test_group_feedback_review_replays_question_and_notifies_reporter(self):
+        from unittest.mock import Mock
+
+        h = self.harness
+        with patch.dict("os.environ", {
+            "FEISHU_GROUP_ID": "oc_test", "FEISHU_GROUP_SHARED_DOCS": "Q01", "DEEPSEEK_API_KEY": "",
+        }):
+            with self.db:
+                self.db.execute(
+                    """INSERT INTO feishu_bot_messages(message_id,chat_id,question,status,ready_at)
+                       VALUES('om_feedback','oc_test',?,'sent',0)""", (QUESTION,),
+                )
+                self.db.execute("INSERT INTO feishu_answer_context VALUES('om_feedback','Q01#kit','Q01')")
+            value = {"message_id": "om_feedback", "action": "open_rule_feedback"}
+            form = feedback_action(self.db, "ou_reporter", value, {}, "oc_test")
+            inputs = form["card"]["data"]["elements"][1]["elements"]
+            self.assertEqual([element["name"] for element in inputs[:-1]], ["correction", "evidence"])
+            value["action"] = "submit_rule_feedback"
+            fields = {"correction": "现场物料上限改成 400 元/场", "evidence": "某次会议纪要"}
+            self.assertEqual(feedback_action(self.db, "ou_reporter", value, fields, "oc_other")["toast"]["type"],
+                             "error")
+            for _ in range(2):
+                self.assertEqual(feedback_action(self.db, "ou_reporter", value, fields, "oc_test")["toast"]["type"],
+                                 "success")
+            process_feedback(h)
+            candidate, = self.db.execute("SELECT candidate FROM feishu_feedback").fetchone()
+            with self.assertRaises(PermissionError), self.db:
+                decide(h, "q_reader", candidate, 0, "approve")
+            self.assertEqual(group_answer(h, QUESTION)["amount"], 300)
+            with patch.object(h, "ask", return_value={"result": {"status": "clarify"}}):
+                with self.assertRaisesRegex(ValueError, "原题复验未命中"), self.db:
+                    self.db.execute("BEGIN IMMEDIATE")
+                    decide(h, "q_owner", candidate, 0, "approve")
+            self.assertEqual(group_answer(h, QUESTION)["amount"], 300)
+            with self.db:
+                self.db.execute("BEGIN IMMEDIATE")
+                approved = decide(h, "q_owner", candidate, 0, "approve")
+            self.assertEqual(approved["regression"]["question"], QUESTION)
+            self.assertIn("400", approved["regression"]["answer"])
+            self.assertEqual(group_answer(h, QUESTION)["amount"], 400)
+            client = Mock()
+            notify_decisions(h, client)
+            notify_decisions(h, client)
+            client.send_review_card.assert_called_once()
+            self.assertEqual(client.send_review_card.call_args.args[0], "ou_reporter")
+            fields["correction"] = "现场物料上限改成 499 元/场"
+            self.assertEqual(feedback_action(self.db, "ou_reporter", value, fields, "oc_test")["toast"]["type"],
+                             "success")
+            process_feedback(h)
+            rejected, = self.db.execute("SELECT candidate FROM feishu_feedback WHERE decision IS NULL").fetchone()
+            with self.db:
+                self.db.execute("BEGIN IMMEDIATE")
+                self.assertEqual(decide(h, "q_owner", rejected, 0, "reject")["status"], "rejected")
+            notify_decisions(h, client)
+            self.assertIn("400", json.dumps(client.send_review_card.call_args.args[1], ensure_ascii=False))
+            self.assertEqual(group_answer(h, QUESTION)["amount"], 400)
 
     def test_live_rule_review_and_new_topic(self):
         class Cards:

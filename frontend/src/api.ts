@@ -136,6 +136,12 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  decideFeedback: (payload: { actor: string; candidate: number; revision: number; decision: 'approve' | 'reject' }) =>
+    request<{ result: Record<string, unknown> }>('/api/review/feedback-decision', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
   publishCandidate: (payload: { actor: string; candidate: number; revision: number }) =>
     request<{ run_id: string; result: Record<string, unknown> }>('/api/review/publish', {
       method: 'POST',

@@ -18,7 +18,7 @@ interface Props {
   onPublish: () => Promise<void>
 }
 
-const states = { pending: '待审核', approved: '已审核', published: '已发布' }
+const states = { pending: '待审核', approved: '已审核', published: '已发布', rejected: '已驳回' }
 const signals: Record<string, string> = {
   signed_candidate: '正式签发线索', proposal: '待确认提议', pending_confirmation: '待确认提议',
 }
@@ -33,8 +33,9 @@ function ComparePublication({ item, meta, actor, mode, onClose }: {
   const approval = item.approval
   const next = 'H' + item.id
   const prior = meta.releases.filter((r) => r.seq < (meta.releases.find((r) => r.name === next)?.seq ?? Infinity)).at(-1)
-  const [question, setQuestion] = useState(approval?.family === 'kit' && item.space === 'qinghe'
-    ? '青禾普通场次的现场物料采购按现行规则每场上限多少？' : '')
+  const [question, setQuestion] = useState(item.extraction.question ?? (
+    approval?.family === 'kit' && item.space === 'qinghe'
+      ? '青禾普通场次的现场物料采购按现行规则每场上限多少？' : ''))
   const [data, setData] = useState<Array<{ label: string; value: AskResponse }>>([])
   const [error, setError] = useState('')
   const [pending, setPending] = useState(false)
@@ -82,14 +83,16 @@ function ReviewForm({ candidate, actor, canApprove, onDone }: {
   candidate: RawCandidate; actor: string; canApprove: boolean; onDone: () => Promise<void>;
 }) {
   const a = candidate.approval
-  const [family, setFamily] = useState(a?.family ?? '')
-  const [customFamily, setCustomFamily] = useState(Boolean(a?.family && !Object.hasOwn(families, a.family)))
+  const suggestedFamily = a?.family ?? candidate.extraction.suggested_family ?? ''
+  const [family, setFamily] = useState(suggestedFamily)
+  const [customFamily, setCustomFamily] = useState(Boolean(suggestedFamily && !Object.hasOwn(families, suggestedFamily)))
   const [time, setTime] = useState(clockInput(a?.effective_from ?? (
     candidate.extraction.signal === 'signed_candidate' ? candidate.extraction.effective_candidate : null
   )))
-  const [amount, setAmount] = useState(a?.amount != null ? String(a.amount) : '')
-  const [unit, setUnit] = useState(a?.unit ?? '')
-  const [body, setBody] = useState(a?.body ?? (candidate.extraction.signal === 'signed_candidate' ? candidate.quote : ''))
+  const [amount, setAmount] = useState(String(a?.amount ?? candidate.extraction.suggested_amount ?? ''))
+  const [unit, setUnit] = useState(a?.unit ?? candidate.extraction.suggested_unit ?? '')
+  const [body, setBody] = useState(a?.body ?? candidate.extraction.suggested_rule ??
+    (candidate.extraction.signal === 'signed_candidate' ? candidate.quote : ''))
   const [replacement, setReplacement] = useState(a?.replaces ?? '')
   const [options, setOptions] = useState<Array<{ ref: string; body: string }>>([])
   const [optionError, setOptionError] = useState('')
@@ -185,6 +188,7 @@ export function ReviewWorkbench({ actor, workspace, meta, mode, tickets, ticketE
   const sample = samples.find((s) => s.name === sampleId) ?? samples[0]
   const item = candidates.find((c) => c.id === selected) ?? candidates[0]
   const canApprove = Boolean(item?.is_owner)
+  const isFeedback = item?.extraction.signal === 'user_feedback'
 
   async function load() {
     const c = await api.getReviewCandidates(actor, workspace)
@@ -197,6 +201,22 @@ export function ReviewWorkbench({ actor, workspace, meta, mode, tickets, ticketE
     document.getElementById('rule-review-heading')?.focus()
   }
 
+  async function decideFeedback(decision: 'approve' | 'reject') {
+    if (!item || !canApprove || busy) return
+    setBusy(true)
+    setError('')
+    try {
+      const { result } = await api.decideFeedback({ actor, candidate: item.id, revision: item.revision, decision })
+      ensureStatus(result, decision === 'approve' ? 'published' : 'rejected')
+      setNotice(decision === 'approve'
+        ? '新口径已生效，原题自动复验通过。请将核准口径补写进飞书文档。'
+        : '反馈已驳回并存档，处理结果将发给反馈人。')
+      onTicketsChanged()
+      await Promise.all([load(), onPublish()])
+    } catch (err) { setError(errorMessage(err)) }
+    finally { setBusy(false) }
+  }
+
   useEffect(() => {
     let live = true
     void Promise.all([api.getReviewSamples(), api.getReviewCandidates(actor, workspace)])
@@ -206,7 +226,14 @@ export function ReviewWorkbench({ actor, workspace, meta, mode, tickets, ticketE
         setCandidates(c.candidates)
       }).catch((err) => { if (live) setError(errorMessage(err)) })
       .finally(() => { if (live) setLoading(false) })
-    return () => { live = false }
+    const timer = window.setInterval(() => {
+      if (!document.hidden) {
+        void api.getReviewCandidates(actor, workspace).then(({ candidates }) => {
+          if (live) setCandidates(candidates)
+        }).catch(() => {})
+      }
+    }, 10000)
+    return () => { live = false; window.clearInterval(timer) }
   }, [actor, workspace])
 
   async function stage(e: FormEvent) {
@@ -237,7 +264,8 @@ export function ReviewWorkbench({ actor, workspace, meta, mode, tickets, ticketE
       ensureStatus(result, 'published')
       setSelected(item.id)
       setPublishConfirm(false)
-      setNotice('已发布快照 ' + result.release + ' · ' + result.ref)
+      setNotice(result.regression ? '新口径已发布，原题自动复验通过。请将核准口径补写进飞书文档。'
+        : '已发布快照 ' + result.release + ' · ' + result.ref)
       onTicketsChanged()
       await Promise.all([load(), onPublish()])
       setCompare(true)
@@ -323,15 +351,31 @@ export function ReviewWorkbench({ actor, workspace, meta, mode, tickets, ticketE
               {candidates.map((c) => <option key={c.id} value={c.id}>#{c.id} · {c.source} · {states[c.state]}</option>)}
             </select></label>
             <div className="chip-row"><span className={'badge ' + (item.state === 'pending' ? 'warning' : 'success')}>{states[item.state]}</span>
-              <span className="badge neutral">{signalLabel(item.extraction.signal)}</span></div>
+              <span className="badge neutral">{isFeedback ? '用户反馈' : signalLabel(item.extraction.signal)}</span></div>
             {!canApprove && <p className="notice warning"><LockKeyhole size={15} /> 由项目负责人 {ownerName} 核准和发布。</p>}
             <div className="review-detail">
               <div className="form-stack"><h3>候选原文</h3><DocumentExcerpt text={item.full_text} quote={item.quote}
                 start={item.start_offset} end={item.end_offset} /></div>
-              <ReviewForm key={item.id + ':' + item.revision} candidate={item} actor={actor} canApprove={canApprove}
-                onDone={async () => { setNotice('条款已核准，可核对替代关系后发布。'); await load() }} />
+              {isFeedback ? <div className="form-stack">
+                <p><strong>原问题</strong> {item.extraction.question}</p>
+                <p><strong>依据来源</strong> {item.extraction.evidence}</p>
+                <p><strong>依据核验</strong> {item.extraction.verification?.status === 'supported' ? '找到支持材料'
+                  : item.extraction.verification?.status === 'conflicting' ? '找到冲突材料' : '待人工核实'} · {item.extraction.verification?.text}</p>
+                <p><strong>{item.approval ? '核准口径' : '待核准口径'}</strong> {item.approval?.body ?? item.extraction.suggested_rule}</p>
+                {item.regression && <p className="notice success">原题自动复验通过 · {item.regression.answer}</p>}
+                {canApprove && item.state === 'pending' && <div className="actions">
+                  <button className="button outline" disabled={busy} onClick={() => void decideFeedback('reject')}>驳回</button>
+                  <button className="button primary" disabled={busy} onClick={() => void decideFeedback('approve')}>核准更新</button>
+                </div>}
+                {canApprove && item.state === 'pending' && <details>
+                  <summary>编辑核准口径与生效时间</summary>
+                  <ReviewForm key={item.id + ':' + item.revision} candidate={item} actor={actor} canApprove={canApprove}
+                    onDone={async () => { setNotice('条款已核准，可发布并自动复验。'); await load() }} />
+                </details>}
+              </div> : <ReviewForm key={item.id + ':' + item.revision} candidate={item} actor={actor} canApprove={canApprove}
+                onDone={async () => { setNotice('条款已核准，可核对替代关系后发布。'); await load() }} />}
             </div>
-            {item.state !== 'pending' && <div className="notice info split">
+            {(item.state === 'approved' || item.state === 'published') && <div className="notice info split">
               <span>{item.state === 'published' ? item.published_ref + ' · ' : '审核版本 ' + item.revision + ' · '}
                 {item.approval?.replaces ? '替代 ' + item.approval.replaces : '新增规则'}</span>
               {item.state === 'approved' ? <button className="button primary" disabled={!canApprove || busy}

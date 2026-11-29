@@ -97,6 +97,13 @@ def list_candidates(h, trace, actor, workspace=None):
         for key in ("extraction", "approval"):
             if item[key] is not None:
                 item[key] = json.loads(item[key])
+        if item["extraction"].get("signal") == "user_feedback":
+            if not _is_owner(h, actor, item["space"]):
+                continue
+            feedback = h.db.execute("SELECT regression FROM feishu_feedback WHERE candidate=?",
+                                    (item["id"],)).fetchone()
+            if feedback and feedback["regression"]:
+                item["regression"] = json.loads(feedback["regression"])
         candidates.append(item)
     # The audit event stores ids and state, and the caller gets the reviewed content.
     trace.finish(
@@ -154,8 +161,8 @@ def approve(
     row = _owned_candidate(h, actor, candidate)
     if row is None or (project is not None and not _is_owner(h, actor, project)):
         return _deny(h, trace)
-    if row["state"] == "published":
-        raise ValueError("已发布候选不可改写，请创建新候选")
+    if row["state"] in ("published", "rejected"):
+        raise ValueError("该候选已发布或驳回，请创建新候选")
     workspace = project or row["space"]
     if workspace != row["space"] and h.db.execute(
         "SELECT 1 FROM feishu_review_sources WHERE candidate=?", (candidate,)
@@ -271,6 +278,9 @@ def publish(h, trace, actor, candidate, revision):
         (actor, timestamp(), candidate),
     )
     h._resolve_outdated(trace, release)
+    from .feishu_feedback import replay_published_feedback
+
+    regression = replay_published_feedback(h, candidate, release, ref, approved)
     trace.log(
         "index_reviewed_rule",
         release=release,
@@ -279,7 +289,8 @@ def publish(h, trace, actor, candidate, revision):
         replaces=predecessor,
     )
     return trace.finish(
-        h.db, status="published", release=release, ref=ref, candidate=candidate
+        h.db, status="published", release=release, ref=ref, candidate=candidate,
+        **({"regression": regression} if regression else {}),
     )
 
 
