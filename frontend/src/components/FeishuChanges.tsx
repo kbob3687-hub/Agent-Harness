@@ -5,7 +5,7 @@ import type { FeishuChange, FeishuFeed, MetaResponse } from '../types'
 import { clockInput, errorMessage, timestamp } from '../workbench'
 
 const kinds = { added: '新增段落', modified: '修改段落', deleted: '删除段落' }
-const reviewStates = { pending: '已送审', approved: '已核准', published: '已发布' }
+const reviewStates = { pending: '已送审', approved: '已核准', published: '已发布', rejected: '已驳回' }
 
 function changedText(original: string, other: string) {
   const a = Array.from(original)
@@ -93,7 +93,8 @@ export function FeishuChanges({ actor, workspace, canBind, onCandidate, focusCha
     setNotice('')
     try {
       const result = await api.bindFeishuDocument(actor, workspace, url.trim())
-      setNotice(`已绑定《${result.title}》，从飞书版本 ${result.revision} 开始记录变更。`)
+      setNotice(`已绑定《${result.title}》，${result.indexed_blocks} 段原文可检索。` +
+        (result.subscribed ? `从飞书版本 ${result.revision} 开始记录变更。` : '变更订阅未成功，可重新绑定重试。'))
       setUrl('')
     } catch (error) { setActionError(errorMessage(error)) }
     finally { setBusy(false); setRefresh((value) => value + 1) }

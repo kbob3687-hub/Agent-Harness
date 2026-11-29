@@ -46,7 +46,7 @@ export const api = {
     )),
 
   bindFeishuDocument: (actor: string, workspace: string, url: string) =>
-    request<{ document: string; title: string; revision: number }>('/api/feishu/documents', {
+    request<{ document: string; title: string; revision: number; indexed_blocks: number; subscribed: boolean }>('/api/feishu/documents', {
       method: 'POST', body: JSON.stringify({ actor, workspace, url }),
     }),
 
