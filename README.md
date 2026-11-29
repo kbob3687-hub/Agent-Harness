@@ -81,7 +81,9 @@ npm run dev
 | `FEISHU_GROUP_PROJECTS` | 旧版静态资料模式的群授权项目列表，仅在尚未配置资料文件夹时使用 |
 | `FEISHU_GROUP_SHARED_DOCS` | 工作台使用逗号分隔的群共享资料标识，例如 `Q01,docx:YOUR_DOC_ID`。仅列入允许该群共享的资料。文件夹模式仅保留显式共享的青禾资料 |
 | `FEISHU_GROUP_QA_URL` | 接收进程的问答地址，默认 `http://127.0.0.1:8000/api/ask` |
-| `FEISHU_WORKBENCH_URL` | 接收进程使用的公开入口，填写演示群成员可以打开的工作台 HTTPS 首页 |
+| `FEISHU_GROUP_DEMO_PACK` | 可选。工作台加载独立的联展群问答索引。群里用「联展：」开头提问 |
+| `FEISHU_GROUP_DEMO_API_KEY` | 可选。仅工作台的联展群问答使用，用于 DeepSeek Tool Calling |
+| `FEISHU_WORKBENCH_URL` | 启用卡片的工作台跳转按钮时，填写演示群成员可以打开的工作台 HTTPS 首页 |
 
 本地联调建议用 `python -m agent_harness.feishu_dev` 统一启动 API 和长连接监听。修改后端代码、数据库 schema 或清单配置会重启两个子进程。环境变量由启动进程继承，变更环境变量后重启启动器。启动前先停止先前独立运行的 API 和监听进程。
 

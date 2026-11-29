@@ -23,6 +23,7 @@ WORKSPACE = "qinghe"
 READER = "q_reader"
 UNAVAILABLE = "当前没有可在本群确认的规则。请联系项目负责人。"
 INTERNAL_REF = re.compile(r"\b[A-Z]+\d+#[a-z]+\b")
+DEMO_PREFIX = re.compile(r"^联展(?:演练)?[：:\s]+")
 
 
 def enqueue_message(db, payload):
@@ -237,6 +238,39 @@ def group_answer(h, question):
         db.rollback()
 
 
+def group_demo_answer(h, question):
+    """Answer from the isolated group-visible demonstration index."""
+    from .harness import execute
+
+    as_of = instant(datetime.now(TZ).isoformat())
+    fallback = dict(as_of=as_of, citations=[], pending=[], demo=True)
+    if any(source["visibility"] != "space_member" or not source.get("feishu_url")
+           for source in h.docs.values()):
+        return dict(fallback, answer="联展资料的群共享范围需要重新确认。")
+    if not question.strip():
+        return dict(fallback, answer="请在「联展：」后输入演练问题。")
+    if h.model is None:
+        return dict(fallback, answer="联展资料已接入，当前未配置联展问答模型。")
+    trace = execute(h.db, h, "ask", actor="dual", workspace=None, question=question,
+                    as_of=as_of, release="R0", mode="tool_agent")
+    result = trace["result"]
+    citations, titles = [], {}
+    for ref in result.get("citations") or []:
+        doc_id = ref.split("#", 1)[0]
+        source = h.docs.get(doc_id)
+        if not source or source["visibility"] != "space_member" or not source.get("feishu_url"):
+            return dict(fallback, answer="没有可在本群引用的正式依据。")
+        titles[ref] = source["title"]
+        citations.append(dict(title=source["title"], url=source["feishu_url"],
+                              **source_authority(source["source_type"])))
+    return dict(fallback,
+                answer=INTERNAL_REF.sub(lambda match: titles.get(match[0], "相关条款"), result["answer"]),
+                project=h.m["spaces"].get(result.get("space"), {}).get("name"), citations=citations,
+                amount=result.get("amount"), unit=result.get("unit"),
+                tool_rounds=sum(event["step"] == "model_output" and bool(event.get("tool_calls"))
+                                for event in trace["events"]))
+
+
 def _ask_backend(chat_id, question):
     token = os.environ.get("FEISHU_GROUP_API_TOKEN")
     if not token:
@@ -264,6 +298,9 @@ def _card(result, message_id=None):
     elements = []
     if result.get("reference_only"):
         elements.append({"tag": "div", "text": text("飞书原文快照 · 供查阅")})
+    elif result.get("demo"):
+        project = f" · {result['project']}" if result.get("project") else ""
+        elements.append({"tag": "div", "text": text(f"联展演练{project} · 模拟材料")})
     elif result["citations"]:
         source = result["citations"][0]
         window = f"{label_time(source['starts'])} 起"
@@ -273,7 +310,7 @@ def _card(result, message_id=None):
             f"🟢 生效中 · 项目[{result.get('project', '青禾')}] | 适用时间（北京时间） 自 {window}执行\n查询时点 {label_time(result['as_of'])}")})
     elements.append({"tag": "div", "text": answer})
     if result["citations"]:
-        for item in result["citations"][:3]:
+        for item in result["citations"][:4 if result.get("demo") else 3]:
             paragraph = f"第 {item['paragraph']} 段" if item.get("paragraph") else ""
             label = f" · {item['source_label']} {item['source_weight']}/4" if item.get("source_label") else ""
             excerpt = "\n" + item["body"][:400] if item.get("body") else ""
@@ -288,13 +325,13 @@ def _card(result, message_id=None):
             f"⚠️ 变更预警：《{item['title']}》待负责人核准，尚未生效\n"
             f"飞书记录的编辑者：{item['editor']}\n{item['text']}")})
         links[item["url"]] = item["title"]
-    if result.get("tool_rounds", 0) > 1:
+    if result.get("tool_rounds", 0) > (0 if result.get("demo") else 1):
         elements.append({"tag": "note", "elements": [
             text(f"🔍 检索轨迹：共 {result['tool_rounds']} 轮 Tool Calling"),
         ]})
     actions = [{"tag": "button", "type": "default", "text": text("📄 查看飞书原文"), "url": link}
                for link in links]
-    if (workbench := os.environ.get("FEISHU_WORKBENCH_URL", "").strip()):
+    if (workbench := os.environ.get("FEISHU_WORKBENCH_URL", "").strip()) and not result.get("demo"):
         base = urlsplit(workbench)
         if base.scheme != "https" or not base.netloc:
             raise ValueError("请配置可在飞书打开的 HTTPS FEISHU_WORKBENCH_URL")

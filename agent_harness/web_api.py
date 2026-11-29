@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field
 
 from .embeddings import BgeEmbedder
 from .feishu import FeishuClient, FeishuError, bind, change_for_review, recent_changes, stage_review
-from .feishu_bot import authorized_group, group_answer
+from .feishu_bot import DEMO_PREFIX, authorized_group, group_answer, group_demo_answer
 from .feishu_feedback import decide as decide_feishu_feedback
 from .grounded_model import GroundedChatModel
 from .harness import Harness, ROOT, execute, instant
@@ -372,6 +372,14 @@ def post_ask(
     if x_feishu_group_id is not None or x_feishu_group_token is not None:
         if not authorized_group(x_feishu_group_id, x_feishu_group_token):
             raise HTTPException(status_code=403, detail="飞书群问答凭据无效。")
+        if (match := DEMO_PREFIX.match(req.question)) and (pack := os.environ.get("FEISHU_GROUP_DEMO_PACK")):
+            with closing(sqlite3.connect(Path(pack) / "group.sqlite3", timeout=10)) as db:
+                h = Harness(db, pack=Path(pack))
+                if key := os.environ.get("FEISHU_GROUP_DEMO_API_KEY", "").strip():
+                    with closing(ToolCallingChatModel.connect(key)) as model:
+                        h.model = model
+                        return {"result": group_demo_answer(h, req.question[match.end():2000])}
+                return {"result": group_demo_answer(h, req.question[match.end():2000])}
         with closing(_ensure_db()) as db:
             return {"result": group_answer(Harness(db), req.question[:2000])}
     api_key = _resolve_api_key(x_deepseek_key)
