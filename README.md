@@ -69,7 +69,7 @@ npm run dev
 
 ### 青禾群聊问答
 
-添加 `im.message.receive_v1`，授权接收群聊 @机器人消息和以应用身份发送消息，将机器人加入青禾演示群。启动现有工作台和 `feishu-listen`（或 `feishu-serve`），两个进程使用同一数据库。机器人只受理演示群内明确 @它的文字问题，调用现有的 `POST /api/ask`，通过 Harness 的 `auto` 路由裁决。直接证据通过校验时由模型一次总结，需要追证时最多调用三次工具。
+添加 `im.message.receive_v1`，授权接收群聊 @机器人消息和以应用身份发送消息，将机器人加入青禾演示群。启动现有工作台和 `feishu-listen`（或 `feishu-serve`），两个进程使用同一数据库。机器人只受理演示群内明确 @它的文字问题，调用现有的 `POST /api/ask`，通过 Harness 的 `auto` 路由检索群共享资料。直接证据通过校验时用一次模型调用总结。需要追证时最多调用三次工具。
 
 | 环境变量 | 设置位置与用途 |
 | --- | --- |
@@ -93,9 +93,11 @@ npm run dev
 
 [飞书接收群消息](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/server-side-sdk/nodejs-sdk/handling-events) · [查询机器人信息](https://open.feishu.cn/document/client-docs/bot-v3/bot-overview) · [飞书消息回复](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/im-v1/message/reply)
 
+绑定文档的新段落和更新段落会自动进入审核。群里问相关规则时，卡片会显示已生效口径，以及该群共享文档中的待核准正文，附上飞书文档名和原文链接。新增事项发布后可用条款中的关键词查询。工作台仍能查看和处理候选。
+
 已有飞书文档绑定后，由资料 Owner 核对索引版本和签发日期，再用 `feishu-classify --actor <owner> --document <id> --revision <版本> --source-type <sop|policy|minutes|archived> --effective-from <带时区的生效时点>` 标注来源。纪要仅作参考，归档来源可用「查原文」检索。问答共享仍按 `FEISHU_GROUP_PROJECTS` 和 `FEISHU_GROUP_SHARED_DOCS` 配置生效。
 
-绑定文档的新段落和更新段落会自动进入审核。群里问相关规则时，卡片会显示已生效口径，以及该群共享文档中的待核准正文，附上飞书文档名和原文链接。新增事项发布后可用条款中的关键词查询。工作台仍能查看和处理候选。
+当群答复引用了一条青禾规则时，可以点「反馈有误」，填写新口径和出处。后端先核对共享飞书文档里能找到的证据，配置 `DEEPSEEK_API_KEY` 时会自动用模型核验。无法读取的聊天、会议或缺少模型配置的反馈会标记待人工核实。反馈和文档 Diff 共用审核列表。项目负责人可以驳回，或核准并立即生效。核准会自动重跑原问题，复验命中已发布条款后才完成发布。两种处理结果都通过飞书私聊返回反馈人。飞书账号显示名来自 `FEISHU_OPERATOR_NAMES`。
 
 要在飞书审批，请在应用的「回调配置」启用长连接并添加卡片回传交互 `card.action.trigger`，然后发布应用版本。在接收进程设置 `FEISHU_ACTOR_OPEN_IDS`，例如 `{"q_owner":"ou_负责人在本应用中的ID"}`。系统向映射到的项目负责人私发卡片，只有该负责人可以点击「立即核准生效」。按钮以点击时刻为生效时点。飞书通知的操作者显示名可通过 `FEISHU_OPERATOR_NAMES` 配置。
 
