@@ -13,6 +13,7 @@ interface Props {
   meta: MetaResponse
   tickets: TicketItem[]
   focusChange?: number
+  focusCandidate?: number
   ticketError?: string
   onTicketsChanged: () => void
   onPublish: () => Promise<void>
@@ -166,11 +167,11 @@ function ReviewForm({ candidate, actor, canApprove, onDone }: {
   </form>
 }
 
-export function ReviewWorkbench({ actor, workspace, meta, mode, tickets, ticketError, focusChange, onTicketsChanged, onPublish }: Props) {
+export function ReviewWorkbench({ actor, workspace, meta, mode, tickets, ticketError, focusChange, focusCandidate, onTicketsChanged, onPublish }: Props) {
   const [samples, setSamples] = useState<RawSample[]>([])
   const [candidates, setCandidates] = useState<RawCandidate[]>([])
   const [sampleId, setSampleId] = useState('')
-  const [selected, setSelected] = useState<number>()
+  const [selected, setSelected] = useState(focusCandidate)
   const [inputTab, setInputTab] = useState<'sample' | 'manual'>('sample')
   const [source, setSource] = useState('')
   const [filename, setFilename] = useState('新材料.txt')
@@ -186,9 +187,15 @@ export function ReviewWorkbench({ actor, workspace, meta, mode, tickets, ticketE
   const allowed = info?.member.includes(workspace)
   const ownerName = meta.spaces[workspace]?.owner
   const sample = samples.find((s) => s.name === sampleId) ?? samples[0]
-  const item = candidates.find((c) => c.id === selected) ?? candidates[0]
+  const item = candidates.find((c) => c.id === selected) ??
+    candidates.find((c) => c.state === 'pending') ?? candidates[0]
+  const hasFocusCandidate = focusCandidate !== undefined && item?.id === focusCandidate
   const canApprove = Boolean(item?.is_owner)
   const isFeedback = item?.extraction.signal === 'user_feedback'
+
+  useEffect(() => {
+    if (hasFocusCandidate) document.getElementById('rule-review-heading')?.focus()
+  }, [hasFocusCandidate])
 
   async function load() {
     const c = await api.getReviewCandidates(actor, workspace)

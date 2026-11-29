@@ -10,8 +10,11 @@ import type { MetaResponse, TicketItem } from './types'
 function initialGovernanceLink() {
   const query = new URLSearchParams(window.location.search)
   if (query.get('tab') !== 'governance' || query.get('workspace') !== 'qinghe') return null
-  const change = Number(query.get('change'))
-  return { workspace: 'qinghe', change: Number.isSafeInteger(change) && change > 0 ? change : undefined }
+  const positiveId = (name: string) => {
+    const id = Number(query.get(name))
+    return Number.isSafeInteger(id) && id > 0 ? id : undefined
+  }
+  return { workspace: 'qinghe', change: positiveId('change'), candidate: positiveId('candidate') }
 }
 
 function App() {
@@ -98,6 +101,7 @@ function App() {
         {meta && tab === 'governance' && <ReviewWorkbench key={actor + workspace}
           meta={meta} actor={actor} workspace={workspace} mode={mode} tickets={workspaceTickets}
           focusChange={workspace === governanceLink?.workspace ? governanceLink.change : undefined}
+          focusCandidate={workspace === governanceLink?.workspace ? governanceLink.candidate : undefined}
           ticketError={ticketState?.actor === actor ? ticketState.error : undefined}
           onTicketsChanged={refreshTickets} onPublish={refresh} />}
         {meta && tab === 'timeline' && <RuleTimeline actor={actor} workspace={workspace} asOf={asOf}
