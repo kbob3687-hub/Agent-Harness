@@ -133,3 +133,26 @@ class ToolAgentTests(unittest.TestCase):
             )
 
         self.run_case(model, check, "青禾专项审批依据是什么？查不到请登记补证。")
+
+    def test_citation_retry_identifies_which_evidence_must_be_opened(self):
+        valid = {
+            "status": "answer",
+            "topic_ref": "Q01#venue",
+            "answer": "由运营主管审批。",
+            "citations": ["Q01#venue"],
+            "quotes": [{"ref": "Q01#venue", "quote": "由运营主管审批"}],
+        }
+        model = FakeModel(
+            [call("1", "read_clause_context", ref="Q01#venue")],
+            {**valid, "citations": ["Q01#venue", "Q01#kit"]},
+            valid,
+        )
+
+        def check(trace, db):
+            retry, = [event for event in trace["events"] if event["step"] == "citation_retry"]
+            self.assertEqual(retry["unread_refs"], ["Q01#kit"])
+            self.assertEqual(retry["read_refs"], ["Q01#venue"])
+            self.assertEqual(trace["result"]["status"], "answer")
+            self.assertEqual(trace["result"]["citations"], ["Q01#venue"])
+
+        self.run_case(model, check)
