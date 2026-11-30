@@ -37,6 +37,14 @@ DB_PATH = Path(os.environ.get("AGENT_HARNESS_DB", ROOT / "local.sqlite3"))
 RAW_FIXTURES_DIR = ROOT / "evaluation" / "fixtures" / "raw-ingest"
 RAW_STAGED_DIR = ROOT / "runs" / "raw-ingest-dev-02"
 FRONTEND_DIST = ROOT / "frontend" / "dist"
+EVAL_ARCHIVES = {
+    "blind_eval": "blind-eval-01",
+    "auto_route": "auto-dev-02",
+    "synonym_ablation": "synonym-ablation-01",
+    "dev_v1": "dev-deepseek-v1-full",
+    "dev_v2": "dev-deepseek-v2-full",
+    "early_holdout": "holdout-deepseek-01",
+}
 
 SAMPLE_ARTIFACT_MAP = {
     "巡展工作台产品说明.md": ("qinghe", "001-44c3eb698ec7.json"),
@@ -967,15 +975,20 @@ def post_feedback_decision(req: FeedbackDecisionRequest):
 
 @app.get("/api/eval/summary")
 def get_eval_summary():
-    def _load(rel: str):
-        p = ROOT / rel
-        return json.loads(p.read_text("utf-8")) if p.exists() else None
+    summaries = {}
+    for key, archive_id in EVAL_ARCHIVES.items():
+        path = ROOT / "runs" / archive_id / "summary.json"
+        summaries[key] = json.loads(path.read_text("utf-8")) if path.is_file() else None
+    return summaries
 
-    return {
-        "blind_eval": _load("runs/blind-eval-01/summary.json"),
-        "auto_route": _load("runs/auto-dev-02/summary.json"),
-        "synonym_ablation": _load("runs/synonym-ablation-01/summary.json"),
-    }
+
+@app.get("/api/eval/archives/{archive_id}")
+def get_eval_archive(archive_id: str):
+    if archive_id in EVAL_ARCHIVES.values():
+        path = ROOT / "runs" / archive_id / "summary.json"
+        if path.is_file():
+            return FileResponse(path, media_type="application/json")
+    raise HTTPException(status_code=404, detail="评测归档不存在")
 
 
 @app.post("/api/eval/compare")

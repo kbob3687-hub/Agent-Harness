@@ -22,7 +22,10 @@ function App() {
   const [governanceLink] = useState(initialGovernanceLink)
   const [meta, setMeta] = useState<MetaResponse | null>(null)
   const [error, setError] = useState('')
-  const [tab, setTab] = useState<ActiveTab>(governanceLink ? 'governance' : 'qa')
+  const [tab, setTab] = useState<ActiveTab>(() => {
+    if (new URLSearchParams(window.location.search).get('tab') === 'eval') return 'eval'
+    return governanceLink ? 'governance' : 'qa'
+  })
   const [selectedActor, setActor] = useState('dual')
   const actor = meta && !meta.actors[selectedActor] ? (Object.keys(meta.actors)[0] ?? '') : selectedActor
   const [selectedWorkspace, setWorkspace] = useState(governanceLink?.workspace ?? '')
@@ -91,6 +94,14 @@ function App() {
 
   const navigate = (next: ActiveTab) => {
     if (next === tab) return
+    if (next === 'eval' || tab === 'eval') {
+      const url = new URL(window.location.href)
+      if (next === 'eval') url.searchParams.set('tab', 'eval')
+      else if (next === 'governance' && governanceLink) url.searchParams.set('tab', 'governance')
+      else url.searchParams.delete('tab')
+      url.hash = ''
+      window.history.replaceState(null, '', url)
+    }
     setTab(next)
     window.scrollTo(0, 0)
   }
@@ -119,8 +130,8 @@ function App() {
           onTicketsChanged={refreshTickets} onPublish={refresh} />}
         {meta && tab === 'timeline' && <RuleTimeline actor={actor} workspace={workspace} asOf={asOf}
           release={release} meta={meta} onWorkspaceChange={setWorkspace} />}
-        {meta && tab === 'eval' && <EvalWorkbench key={actor} actor={actor} workspace={workspace}
-          asOf={asOf} release={release} hasKey={meta.has_api_key} />}
+        {tab === 'eval' && <EvalWorkbench actor={actor} workspace={workspace}
+          asOf={asOf} release={release} meta={meta} />}
       </main>
     </div>
   )
