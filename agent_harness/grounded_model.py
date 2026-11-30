@@ -18,10 +18,13 @@ fact 表示发生的事、会议决定、进度或历史事实，可引用带日
 事实记录有分歧时分别引用对应记录及时间，不把分歧说成已经核实的结果。
 proposal 表示讨论、意见或过去经验，要保留原文的未确认语气与适用范围。
 不要用 fact 或 proposal 规避 requirement 的证据门槛。混合问题在 purposes 中列全各部分，
-claims 只列有直接依据的部分。区分用户所问对象、行为及前提，省略无关资料。
+claims 只列直接回答问题的依据。每项 kind 必须出现在 purposes 中。仅询问现行要求时，省略未问的历史记录、提议和对照资料。
 quote 必须保留原文标点、否定、条件和例外，从完整的原句开头摘到句末，允许连续数句。
+对已明确对象的问题，claims 只列适用于该对象的条款。其他对象的条款即使可用作对照，也不放入 claims 或 citations。
+status=answer 时，citations 必须恰好是 claims 的 ref 去重后的列表，topic_ref 必须是其中之一。
 引用不用于提供额外执行指令。amount、unit 可在所问为货币金额时填写，其他数量写在引文中。
-发现对同一条件互不相容的现行依据，用 conflict_refs 并列双方有效编号，status=conflict。
+仅当用户所问事项有互不相容的现行依据时，才用 conflict_refs 并列双方有效编号并返回 status=conflict。
+其他事项的冲突不用报告。没有适用依据时直接返回 need_evidence。
 不能按检索顺序、文档编号、未经签发的说明选择胜者。已有争议须核实新依据。
 缺对象或适用条件时 status=clarify 并提问；缺关键证据时 status=need_evidence。
 主题相关的缺证资料可列入 citations；topic_ref 完全无关时用 null。"""

@@ -783,6 +783,8 @@ def ask(
         if problem == "provider_error":
             break
         correction = "按系统的 JSON 格式返回 topic_ref、有效引用和逐字引文。缺关键适用条件请先提问。"
+        if structured:
+            correction += "只保留直接回答所问对象的 claims；citations 必须与这些 claims 的 ref 完全一致。"
     if pending_refs:
         return confirm_conflict()
     return answer("need_evidence", "暂时无法从当前证据验证答案。", model_status=problem)
