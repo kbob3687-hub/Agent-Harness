@@ -7,7 +7,8 @@ import { errorMessage, families, timestamp } from '../workbench'
 
 const ruleStates: Record<KnowledgeItem['state'], [string, string]> = {
   active: ['当前生效', 'success'], superseded: ['已被替代', 'neutral'],
-  upcoming: ['尚未生效', 'info'], expired: ['已到期', 'neutral'], proposal: ['待确认线索', 'warning'],
+  upcoming: ['尚未生效', 'info'], expired: ['已到期', 'neutral'], proposal: ['参考记录', 'warning'],
+  withdrawn: ['已撤回', 'neutral'],
 }
 
 export function RuleTimeline({ actor, workspace, asOf, release, meta, onWorkspaceChange }: {
@@ -15,17 +16,17 @@ export function RuleTimeline({ actor, workspace, asOf, release, meta, onWorkspac
 }) {
   const [filter, setFilter] = useState('')
   const [loaded, setLoaded] = useState<{ key: string; items: KnowledgeItem[]; snapshot: string; error?: string }>()
-  const key = JSON.stringify([actor, asOf, release])
+  const key = JSON.stringify([actor, workspace, asOf, release])
   useEffect(() => {
     let live = true
-    if (asOf) void api.getKnowledge(actor, asOf, release || null)
+    if (asOf) void api.getKnowledge(actor, asOf, release || null, workspace)
       .then((r) => { if (live) setLoaded({ key, items: r.items, snapshot: r.release.name }) })
       .catch((err) => { if (live) setLoaded({ key, items: [], snapshot: '', error: errorMessage(err) }) })
     return () => { live = false }
-  }, [actor, asOf, release, key])
+  }, [actor, workspace, asOf, release, key])
 
   const ready = loaded?.key === key ? loaded : undefined
-  const inScope = ready?.items.filter((r) => r.space === workspace) ?? []
+  const inScope = ready?.items ?? []
   const groups = new Map<string, KnowledgeItem[]>()
   for (const rule of inScope) {
     const group = groups.get(rule.family) ?? []

@@ -184,7 +184,7 @@ export interface KnowledgeItem {
   visibility: string;
   recorded_on: string;
   release_name: string;
-  state: 'active' | 'superseded' | 'upcoming' | 'expired' | 'proposal';
+  state: 'active' | 'superseded' | 'upcoming' | 'expired' | 'proposal' | 'withdrawn';
 }
 
 export interface RawSample {
@@ -228,6 +228,7 @@ export interface RawCandidate {
     verification?: { status: string; text: string };
     suggested_rule?: string;
     suggested_family?: string;
+    target_ref?: string;
     suggested_amount?: number | null;
     suggested_unit?: string;
   };
@@ -242,6 +243,9 @@ export interface RawCandidate {
     amount?: number | null;
     unit?: string | null;
     replaces?: string | null;
+    operation?: "parallel" | "replace" | "withdraw";
+    conditions?: Record<string, string>;
+    source_type?: "sop" | "policy" | "minutes" | "chat" | "case";
   } | null;
   approved_by: string | null;
   published_ref: string | null;
@@ -250,14 +254,59 @@ export interface RawCandidate {
   regression?: { question: string; answer: string; run_id: string };
 }
 
+type BlindMode = 'bare' | 'rag' | 'scoped_bm25' | 'hybrid';
+
+interface SynonymMetrics {
+  total: number;
+  top1: number;
+  top3: number;
+  full_candidates: number;
+  answers_passed: number;
+  mrr: number;
+  median_retrieval_ms: number;
+  median_answer_ms: number;
+}
+
+interface RouteMetrics {
+  passed: number;
+  total: number;
+  decisive_evidence: number;
+  request_count: number;
+  tool_count: number;
+  total_tokens: number;
+  median_ms: number;
+}
+
+interface DevMetrics {
+  turns: number;
+  no_failed_checks: number;
+  model_calls: number;
+  observed_total_tokens: number;
+}
+
 export interface EvalSummaryResponse {
   blind_eval: {
     seal_sha256: string;
-    modes: Record<string, Record<string, number>>;
+    modes: Partial<Record<BlindMode, Partial<Record<string, number>>>>;
     bare_addendum?: { added_after_original_three_group_run: boolean };
   } | null;
-  auto_route: { regressions?: { passed: number; total: number }; auto?: { median_ms: number }; fast_median_ms?: number } | null;
-  synonym_ablation: Partial<Record<'scoped_bm25' | 'hybrid', { top3: number; total: number }>> | null;
+  auto_route: {
+    regressions?: { passed: number; total: number };
+    auto?: RouteMetrics;
+    scoped_bm25?: RouteMetrics;
+  } | null;
+  synonym_ablation: Partial<Record<'scoped_bm25' | 'hybrid', SynonymMetrics>> | null;
+  dev_v1: Partial<Record<'bare' | 'rag' | 'harness', DevMetrics>> | null;
+  dev_v2: { harness?: DevMetrics } | null;
+  early_holdout: {
+    groups: Partial<Record<'bare' | 'rag' | 'v1' | 'v2', {
+      scenarios: number;
+      scenarios_without_auto_failures: number;
+      model_calls: number;
+      observed_total_tokens: number;
+    }>>;
+    v1_to_v2?: { fixed: string[]; regressed: string[]; unchanged: string[] };
+  } | null;
 }
 
 export interface CompareResultItem {

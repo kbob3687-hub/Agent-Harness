@@ -1,0 +1,43 @@
+name: Architecture regression
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      live:
+        description: Run the DeepSeek scenario variants
+        type: boolean
+        default: false
+
+jobs:
+  deterministic:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements-web.txt -r requirements-feishu.txt
+      - run: python -m unittest discover -s tests -v
+      - run: python -m evaluation.verify_cli --output runs/architecture-ci-cli
+
+  live:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.live }}
+    needs: deterministic
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements-hybrid.txt
+      - run: python -m evaluation.architecture_probe runs/architecture-ci-live
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          HF_HUB_OFFLINE: '0'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: architecture-synthetic-probe
+          path: runs/architecture-ci-live

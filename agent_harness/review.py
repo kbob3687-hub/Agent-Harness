@@ -4,6 +4,8 @@ import hashlib
 import json
 import re
 
+from .evidence import validated_conditions
+from .source_authority import SIGNED_SOURCES
 from .raw_ingest import MAX_FILE_BYTES, PENDING
 
 
@@ -120,27 +122,17 @@ def _owned_candidate(h, actor, candidate):
     return row if row and _is_owner(h, actor, row["space"]) else None
 
 
-def _replacement(h, workspace, family, at, chosen):
-    release = h._release()
-    active = h.db.execute(
-        """SELECT c.ref FROM chunks c JOIN docs d ON d.id=c.doc JOIN rule_windows w ON w.ref=c.ref
-           WHERE d.space=? AND c.family=? AND d.release_seq<=? AND d.source_type IN ('sop','policy')
-             AND w.starts<=? AND (w.ends IS NULL OR ?<w.ends)
-             AND NOT EXISTS (
-               SELECT 1 FROM rule_windows n JOIN chunks nc ON nc.ref=n.ref JOIN docs nd ON nd.id=nc.doc
-               WHERE n.replaces=c.ref AND nd.space=d.space AND nc.family=c.family
-                 AND nd.release_seq<=? AND n.starts<=? AND (n.ends IS NULL OR ?<n.ends)
-             ) ORDER BY c.ref""",
-        (workspace, family, release["seq"], at, at, release["seq"], at, at),
-    ).fetchall()
-    refs = [row["ref"] for row in active]
-    if chosen is not None:
-        if chosen not in refs:
-            raise ValueError("替代目标必须是同项目同事项在该时点有效的正式条款")
-        return chosen
-    if len(refs) > 1:
-        raise ValueError("存在多条有效旧规则，请明确指定 --replaces")
-    return refs[0] if refs else None
+def _replacement(h, actor, workspace, family, at, chosen):
+    if chosen is None:
+        return None
+    from .hybrid import _pool
+
+    rows, _, _ = _pool(h, actor, h._release(), workspace, at)
+    target = next((row for row in rows if row["ref"] == chosen and row["space"] == workspace
+                   and row["family"] == family and row["source_type"] in SIGNED_SOURCES), None)
+    if target is None:
+        raise ValueError("目标必须是同项目同事项在该时点可读且有效的正式条款")
+    return target
 
 
 def approve(
@@ -155,8 +147,11 @@ def approve(
     replaces=None,
     amount=None,
     unit=None,
+    operation=None,
+    conditions=None,
+    source_type="sop",
 ):
-    from .harness import instant, UNITS
+    from .harness import instant
 
     row = _owned_candidate(h, actor, candidate)
     if row is None or (project is not None and not _is_owner(h, actor, project)):
@@ -173,20 +168,29 @@ def approve(
     # Review supplies a full zoned timestamp even when extraction only found a date.
     at = instant(effective_from)
     original = json.loads(row["extraction"])
-    if not rule_text and original.get("signal") != "signed_candidate":
-        raise ValueError("提议与未分类材料须由 Owner 提供正式条款正文")
-    body = (rule_text or row["quote"]).strip()
-    if not body or len(body) > 2000 or PENDING.search(body):
-        raise ValueError("请填写已确认的规则正文，保留原提议在溯源记录中")
-    if (amount is None) != (unit is None):
-        raise ValueError("报销金额与单位须同时填写")
-    if family in UNITS and (amount is None or unit != UNITS[family]):
-        raise ValueError(f"{family} 的金额和单位必须填写，单位为 {UNITS[family]}")
-    if amount is not None and (
-        amount < 0 or not re.search(rf"(?<!\d){amount}\s*元", body)
-    ):
-        raise ValueError("核准金额须在正式条款正文中出现")
-    predecessor = _replacement(h, workspace, family, at, replaces)
+    operation = operation if operation is not None else ("replace" if replaces else "parallel")
+    if (operation not in {"parallel", "replace", "withdraw"}
+            or operation == "parallel" and replaces or operation != "parallel" and not replaces):
+        raise ValueError("并行新增不填写目标，替代或撤回时必须指定目标条款")
+    if source_type not in {*SIGNED_SOURCES, "minutes", "chat", "case"}:
+        raise ValueError("无效的证据来源类型")
+    if operation != "parallel" and source_type not in SIGNED_SOURCES:
+        raise ValueError("替代或撤回仅适用于正式条款")
+    if operation == "withdraw":
+        body, amount, unit, conditions = "", None, None, {}
+    else:
+        if source_type in SIGNED_SOURCES and not rule_text and original.get("signal") != "signed_candidate":
+            raise ValueError("提议与未分类材料须由 Owner 提供正式条款正文")
+        body = (rule_text or row["quote"]).strip()
+        if not body or len(body) > 2000 or source_type in SIGNED_SOURCES and PENDING.search(body):
+            raise ValueError("请填写已确认的规则正文，保留原提议在溯源记录中")
+        if (amount is None) != (unit is None):
+            raise ValueError("金额与单位须同时填写")
+        if amount is not None and (amount < 0 or not re.search(rf"(?<!\d){amount}\s*元", body)):
+            raise ValueError("核准金额须在正式条款正文中出现")
+    conditions = conditions if conditions is not None else {}
+    validated_conditions(conditions, body)
+    _replacement(h, actor, workspace, family, at, replaces)
     decision = dict(
         project=workspace,
         family=family,
@@ -194,7 +198,10 @@ def approve(
         body=body,
         amount=amount,
         unit=unit,
-        replaces=predecessor,
+        replaces=replaces,
+        operation=operation,
+        conditions=conditions,
+        source_type=source_type,
     )
     revision = row["revision"] + 1
     h.db.execute(
@@ -237,6 +244,7 @@ def publish(h, trace, actor, candidate, revision):
     ):
         return _deny(h, trace)
     release = f"H{candidate}"
+    operation = approved.get("operation", "replace" if approved["replaces"] else "parallel")
     if row["state"] == "published":
         return trace.finish(
             h.db,
@@ -244,31 +252,40 @@ def publish(h, trace, actor, candidate, revision):
             release=release,
             ref=row["published_ref"],
             candidate=candidate,
+            operation=operation,
+            **({"withdrawn_ref": approved["replaces"]} if operation == "withdraw" else {}),
         )
-    predecessor = _replacement(h, workspace, family, at, approved["replaces"])
-    if predecessor != approved["replaces"]:
-        raise ValueError("已有新规则改变替代关系，请重新审核")
+    predecessor = approved["replaces"]
+    target = _replacement(h, actor, workspace, family, at, predecessor)
     doc = f"U{candidate}"
     ref = f"{doc}#{family}"
     seq = h.db.execute(
         "INSERT INTO releases(name,manifest_sha) VALUES(?,?)",
         (release, h.manifest_hash),
     ).lastrowid
-    h.db.execute(
-        "INSERT INTO docs VALUES(?,?,?,?,?,?,?)",
-        (doc, seq, workspace, "sop", "space_member", at[:10], row["digest"]),
-    )
-    chunk = h.db.execute(
-        "INSERT INTO chunks(ref,doc,family,body,amount,starts,replaces) VALUES(?,?,?,?,?,?,?)",
-        (ref, doc, family, approved["body"], approved["amount"], at, predecessor),
-    ).lastrowid
-    h.db.execute(
-        "INSERT INTO search(rowid,tokens) VALUES(?,?)",
-        (chunk, " ".join(tokens(row["source"] + approved["body"]))),
-    )
-    h.db.execute(
-        "INSERT INTO rule_windows VALUES(?,?,?,?)", (ref, at, None, predecessor)
-    )
+    if operation == "withdraw":
+        ref = None
+    else:
+        visibility = target["visibility"] if target else "space_member"
+        h.db.execute(
+            "INSERT INTO docs VALUES(?,?,?,?,?,?,?)",
+            (doc, seq, workspace, approved.get("source_type", "sop"), visibility, at[:10], row["digest"]),
+        )
+        if target:
+            h.db.execute("INSERT INTO readers SELECT ?, actor FROM readers WHERE doc=?", (doc, target["doc"]))
+        chunk = h.db.execute(
+            "INSERT INTO chunks(ref,doc,family,body,amount,starts,replaces) VALUES(?,?,?,?,?,?,?)",
+            (ref, doc, family, approved["body"], approved["amount"], at, predecessor),
+        ).lastrowid
+        h.db.execute("INSERT INTO search(rowid,tokens) VALUES(?,?)",
+                     (chunk, " ".join(tokens(row["source"] + approved["body"]))))
+        h.db.execute("INSERT INTO rule_windows VALUES(?,?,?,?)", (ref, at, None, predecessor))
+        if conditions := approved.get("conditions"):
+            h.db.execute("INSERT INTO clause_conditions VALUES(?,?)",
+                         (ref, validated_conditions(conditions, approved["body"])))
+    if predecessor:
+        h.db.execute("INSERT INTO knowledge_retirements VALUES(?,?,?,?,?)",
+                     (predecessor, seq, at, operation, ref))
     h.db.execute(
         "UPDATE raw_candidates SET state='published',published_ref=? WHERE id=?",
         (ref, candidate),
@@ -280,7 +297,7 @@ def publish(h, trace, actor, candidate, revision):
     h._resolve_outdated(trace, release)
     from .feishu_feedback import replay_published_feedback
 
-    regression = replay_published_feedback(h, candidate, release, ref, approved)
+    regression = replay_published_feedback(h, candidate, release, ref, approved) if ref else None
     trace.log(
         "index_reviewed_rule",
         release=release,
@@ -289,7 +306,8 @@ def publish(h, trace, actor, candidate, revision):
         replaces=predecessor,
     )
     return trace.finish(
-        h.db, status="published", release=release, ref=ref, candidate=candidate,
+        h.db, status="published", release=release, ref=ref, candidate=candidate, operation=operation,
+        **({"withdrawn_ref": predecessor} if operation == "withdraw" else {}),
         **({"regression": regression} if regression else {}),
     )
 

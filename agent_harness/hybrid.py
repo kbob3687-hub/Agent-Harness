@@ -2,10 +2,12 @@
 
 from collections import defaultdict
 from datetime import datetime
+import json
 import re
 
 from .followup import recognize
 from . import tool_agent
+from .evidence import applicable_ref, claims_for, render_claims, reported_conflict
 from .review import sources_for
 from .source_authority import SIGNED_SOURCES as SIGNED, source_authority
 
@@ -76,23 +78,29 @@ def _audience_denied(harness, actor, snap, project, at, question):
     return False
 
 
-def _pool(harness, actor, snap, project, at):
+def _pool(harness, actor, snap, project, at, group_refs=None):
     scope, params = harness._readable(actor, snap["seq"], project)
+    visible, visible_params = harness._readable(actor, snap["seq"], project, group_refs=group_refs)
     rows = harness.db.execute(
         """WITH eligible AS (
            SELECT c.*,d.visibility,d.space,d.source_type,d.recorded_on,d.digest,
-                  w.starts AS valid_from,w.ends AS valid_until,w.replaces AS predecessor
-           FROM chunks c JOIN docs d ON c.doc=d.id JOIN rule_windows w ON c.ref=w.ref"""
+                  w.starts AS valid_from,w.ends AS valid_until,w.replaces AS predecessor,
+                  coalesce(a.conditions, '{}') AS conditions
+           FROM chunks c JOIN docs d ON c.doc=d.id JOIN rule_windows w ON c.ref=w.ref
+           LEFT JOIN clause_conditions a ON a.ref=c.ref"""
         + scope
-        + """ AND w.starts<=? AND (w.ends IS NULL OR ?<w.ends)
+        + """ AND d.source_type!='archived' AND w.starts<=? AND (w.ends IS NULL OR ?<w.ends)
+           AND NOT EXISTS (SELECT 1 FROM knowledge_retirements k WHERE k.ref=c.ref
+                           AND k.release_seq<=? AND k.effective_from<=?)
            )
-           SELECT e.* FROM eligible e WHERE NOT EXISTS (
+           SELECT e.* FROM eligible e JOIN chunks c ON c.ref=e.ref JOIN docs d ON d.id=c.doc"""
+        + visible + """ AND NOT EXISTS (
              SELECT 1 FROM eligible newer WHERE newer.predecessor=e.ref
                AND newer.space=e.space AND newer.family=e.family
            ) ORDER BY e.ref""",
-        (*params, at, at),
+        (*params, at, at, snap["seq"], at, *visible_params),
     ).fetchall()
-    return rows, scope, params
+    return rows, visible, visible_params
 
 
 def _retrieve(harness, trace, embedder, query, rows, scope, params, use_vector):
@@ -100,9 +108,8 @@ def _retrieve(harness, trace, embedder, query, rows, scope, params, use_vector):
         trace.log("retrieve", method="scoped_empty", candidates=[])
         return []
     by_ref = {row["ref"]: row for row in rows}
-    marks = ",".join("?" for _ in rows)
     keyword = harness._rank(
-        query, scope + f" AND c.ref IN ({marks})", (*params, *by_ref)
+        query, scope + " AND c.ref IN (SELECT value FROM json_each(?))", (*params, json.dumps(list(by_ref)))
     )
     ranked = [[(row["ref"], row["score"]) for row in keyword]]
     method = "FTS5/BM25"
@@ -307,6 +314,7 @@ def ask(
     harness, trace, snap, actor, workspace, question, at, mode, continue_from, units, group_refs=None
 ):
     original_at = at
+    structured = getattr(harness.model, "structured_claims", False) is True
     prior = harness._prior_intent(actor, continue_from, mode) if continue_from else None
     names = [
         space["name"] for key, space in harness.m["spaces"].items() if key != "team"
@@ -315,10 +323,10 @@ def ask(
     if prior:
         # Only a previous user query is reused, never previous retrieved text or answers.
         terms = tuple(set(re.findall(r"[\u4e00-\u9fff]{2,}", prior.get("query", ""))))
-        followup = recognize(question, names, prior.get("family"), at, terms)
+        followup = recognize(question, names, prior.get("family"), at, terms, subsidy_demo=not structured)
     previous_project = (
         prior["project"]
-        if followup and workspace in (None, prior["workspace"])
+        if prior and (followup or prior.get("conflict_refs")) and workspace in (None, prior["workspace"])
         else None
     )
     project, scope_status = harness._scope(actor, workspace, question, previous_project)
@@ -366,7 +374,7 @@ def ask(
         if followup.requested_date:
             at, reason = followup.requested_date, "explicit_date"
         elif followup.after_effective:
-            scope, params = harness._readable(actor, snap["seq"], project)
+            scope, params = harness._readable(actor, snap["seq"], project, group_refs=group_refs)
             dates = harness.db.execute(
                 "SELECT DISTINCT w.starts FROM chunks c JOIN docs d ON c.doc=d.id "
                 "JOIN rule_windows w ON c.ref=w.ref"
@@ -387,18 +395,28 @@ def ask(
         )
         trace.data["request"].update(asked_as_of=original_at, as_of=at)
         query = " ".join((question, prior.get("query", "")))
-    if _audience_denied(harness, actor, snap, project, at, question):
+    if not structured and _audience_denied(harness, actor, snap, project, at, question):
         trace.log("retrieval_skipped", reason="document_scope_denied")
         return answer("deny", "当前无权限读取所请求的专阅资料。")
-    rows, scope, params = _pool(harness, actor, snap, project, at)
+    rows, scope, params = _pool(harness, actor, snap, project, at, group_refs)
     initial_rows = supplemental_rows = rows
     if group_refs is not None:
-        # Resolve replacements before filtering so an unshared successor still retires its parent.
-        rows = [r for r in rows if r["ref"] in group_refs and r["visibility"] == "space_member"
-                and r["source_type"] != "archived"
+        rows = [r for r in rows if r["source_type"] != "archived"
                 and not CLAUSE_HEADING.fullmatch(r["body"].strip())]
-        initial_rows = [r for r in rows if r["space"] == project and r["source_type"] in SIGNED]
-        supplemental_rows = [r for r in rows if r["space"] == "team" or r["source_type"] in ("minutes", "feishu_baseline")]
+        initial_rows = [r for r in rows if r["space"] == project and
+                        (r["source_type"] in SIGNED or structured and r["source_type"] in ("minutes", "chat", "case"))]
+        supplemental_rows = [r for r in rows if r["space"] == "team" or
+                             r["source_type"] in ("minutes", "chat", "case", "feishu_baseline")]
+    active = {row["ref"]: row for row in rows}
+    pending_refs = set(prior.get("conflict_refs", ())) if prior and prior["project"] == project else set()
+    if pending_refs and not followup:
+        query = f'{question} {prior["query"]}'
+    if pending_refs - active.keys():
+        replacements = {entry["ref"] for row in rows if row["source_type"] in SIGNED
+                        for entry in _lineage(harness, scope, params, row, at, group_refs)}
+        if pending_refs - active.keys() <= replacements:
+            trace.log("conflict_resolution", reason="effective_replacement", refs=sorted(pending_refs))
+            pending_refs.clear()
     found = _retrieve(
         harness,
         trace,
@@ -410,13 +428,17 @@ def ask(
         mode in ("hybrid", "auto") and (group_refs is None or harness.embedder is not None),
     )
     trace.data["continuation"] = {
-        "family": prior.get("family") if followup else None,
-        "query": prior.get("query", question) if followup else question,
+        "family": prior.get("family") if followup or pending_refs else None,
+        "query": prior.get("query", question) if followup or pending_refs else question,
     }
-    if not found and mode not in ("auto", "tool_agent"):
+    if pending_refs:
+        trace.data["continuation"]["conflict_refs"] = sorted(pending_refs)
+        found.extend(active[ref] for ref in sorted(pending_refs & active.keys())
+                     if ref not in {row["ref"] for row in found})
+    if not found and mode not in ("auto", "tool_agent") and not pending_refs:
         return answer("need_evidence", "当前项目在该时点缺少可用依据。")
     if (
-        group_refs is None
+        not structured and group_refs is None
         and mode != "auto"
         and "电子回执" in question
         and (mode == "tool_agent" or any(row["family"] == "receipt" for row in found))
@@ -430,6 +452,7 @@ def ask(
             **harness._evidence(row),
             "valid_from": row["valid_from"],
             "valid_until": row["valid_until"],
+            "conditions": row["conditions"],
         }
         for row in found
     ]
@@ -441,10 +464,26 @@ def ask(
     }
     if group_refs is not None:
         context["group_qa"] = True
-    if followup:
+    if followup or pending_refs:
         context["prior_question"] = prior.get("query", "")
+    if pending_refs:
+        context["unresolved_conflict_refs"] = sorted(pending_refs & active.keys())
     if group_refs is None:
         harness.db.commit()
+
+    def confirm_conflict():
+        refs = sorted(pending_refs & active.keys())
+        if len(refs) < 2 or len(refs) != len(pending_refs):
+            return answer("need_evidence", "仍缺少解决前次分歧的有效依据。")
+        family = trace.data["continuation"]["family"] or active[refs[0]]["family"]
+        trace.data["continuation"].update(family=family, conflict_refs=refs)
+        ticket, owner, decision = harness._ticket(project, family, "confirm", "有效条款冲突 " + " / ".join(refs))
+        harness.db.executemany("INSERT OR IGNORE INTO ticket_evidence(ticket,ref) VALUES(?,?)",
+                               [(ticket, ref) for ref in refs])
+        _log_evidence(trace, [active[ref] for ref in refs])
+        trace.log("conflict_ticket", ticket=ticket, owner=owner, decision=decision, evidence_ids=refs)
+        return answer("conflict", f"适用依据存在分歧，已交给{owner}确认。工单 #{ticket}。",
+                      refs, family=family, ticket=ticket, owner=owner)
 
     def validate(output, candidates, proposed=None, tools_used=None):
         def stop(reason):
@@ -459,7 +498,42 @@ def ask(
         if output:
             ref = output.get("topic_ref")
             topic = candidates.get(ref) if isinstance(ref, str) else None
-            if group_refs is not None and output["status"] == "answer":
+            pending_refs.update(reported_conflict(output, candidates))
+            applicable = None
+            if pending_refs:
+                applicable = applicable_ref([active[r] for r in sorted(pending_refs)], question) \
+                    if pending_refs <= active.keys() else None
+                if not applicable or ref != applicable or output["status"] != "answer":
+                    stop("rule_conflict")
+                    return confirm_conflict()
+            if (structured or "claims" in output) and output["status"] == "answer":
+                claims = claims_for(output, candidates, query)
+                if claims is None:
+                    return None
+                if applicable:
+                    decisive = {claim["ref"] for claim in claims if claim["kind"] == "requirement"}
+                    if decisive & pending_refs != {applicable}:
+                        return None
+                    trace.log("conflict_resolution", reason="applicability", ref=applicable)
+                    pending_refs.clear()
+                    trace.data["continuation"].pop("conflict_refs", None)
+                refs = list(dict.fromkeys(output["citations"]))
+                trace.data["continuation"]["family"] = topic["family"]
+                _log_evidence(trace, [candidates[r] for r in refs])
+                trace.log("model_validation", decision="accepted", quote_checked=True, purposes=output["purposes"])
+                stop("validated_answer")
+                fields = {"family": topic["family"], "claims": claims,
+                          "purposes": output["purposes"], "model_status": "accepted",
+                          "decisive_citations": list(dict.fromkeys(c["ref"] for c in claims if c["kind"] == "requirement"))}
+                amount, unit = output.get("amount"), output.get("unit")
+                if type(amount) is int and isinstance(unit, str) and unit and any(
+                    c["kind"] == "requirement" and re.search(rf"(?<![\d.]){amount}\s*元", c["quote"])
+                    and unit in c["quote"] for c in claims
+                ):
+                    fields.update(amount=amount, unit=unit)
+                return answer("answer", render_claims(claims, output["purposes"]), refs,
+                              renderer="verified_source_claims", **fields)
+            if not structured and group_refs is not None and output["status"] == "answer":
                 if not topic or not all(tool_agent.relevant_clause(question, candidates[r]["body"])
                                         for r in {ref, *output["citations"]} if r in candidates):
                     trace.log("model_validation", decision="rejected", reason="irrelevant_clause")
@@ -472,7 +546,7 @@ def ask(
                     method="model_evidence_selection",
                 )
                 trace.data["continuation"]["family"] = topic["family"]
-                conflict = _conflict(
+                conflict = None if structured else _conflict(
                     harness,
                     trace,
                     answer,
@@ -485,7 +559,7 @@ def ask(
                 if conflict:
                     return conflict
             if (
-                (topic or (group_refs is not None and output["status"] != "answer" and ref is None))
+                (topic or ((structured or group_refs is not None) and output["status"] != "answer" and ref is None))
                 and (topic is None or _matches_unit(output, topic, units))
                 and _grounded(output, candidates, allow_quoted_amounts=group_refs is not None)
             ):
@@ -526,13 +600,14 @@ def ask(
                 stop(f"validated_{status}")
                 return answer(
                     status,
-                    output["answer"],
+                    ("当前证据不足，暂时无法确认。" if structured and status == "need_evidence"
+                     else output["answer"]),
                     refs,
                     renderer="validated_grounded_model",
                     **fields,
                 )
             problem = "scope_or_quote_validation_failed"
-            if group_refs is None and topic and _verified_limit(output, topic, units):
+            if not structured and group_refs is None and topic and _verified_limit(output, topic, units):
                 trace.log(
                     "model_validation", decision="source_only_fallback", reason=problem
                 )
@@ -556,11 +631,11 @@ def ask(
         # The workbench keeps its dedicated receipt escalation and owner workflow.
         from .harness import RECEIPT_EXCEPTION
 
-        receipt_exception = group_refs is None and "电子回执" in question and bool(
+        receipt_exception = not structured and group_refs is None and "电子回执" in question and bool(
             RECEIPT_EXCEPTION.search(question)
         )
         fast_rows = candidates
-        if group_refs is not None:
+        if not structured and group_refs is not None:
             fast_rows = {
                 ref: row for ref, row in candidates.items()
                 if tool_agent.relevant_clause(question, row["body"])
@@ -573,19 +648,25 @@ def ask(
             )
         ref = first.get("topic_ref") if first else None
         topic = fast_rows.get(ref) if isinstance(ref, str) else None
+        if first:
+            pending_refs.update(reported_conflict(first, fast_rows))
         if (
-            topic
+            not structured and topic
             and len({row["amount"] for row in _conflict_rows(project, topic, rows)}) > 1
         ):
             pending_conflict = topic
             reason = "rule_conflict"
+        elif pending_refs:
+            reason = "rule_conflict"
+            trace.data["continuation"]["conflict_refs"] = sorted(pending_refs)
+            context["unresolved_conflict_refs"] = sorted(pending_refs & active.keys())
         elif receipt_exception or tool_agent.FEEDBACK_REQUEST.search(question):
             reason = "feedback_needed"
         elif not first:
             reason = problem or "invalid_first_pass"
         elif first["status"] == "need_evidence":
             reason = "evidence_gap"
-        elif topic and any(
+        elif not structured and topic and any(
             EVIDENCE_CUE.search(row["body"])
             for key in {ref, *first["citations"]}
             if (row := fast_rows.get(key))
@@ -596,9 +677,9 @@ def ask(
                 group_refs is not None and first["status"] == "clarify" and ref is None
             )
             if (
-                valid_topic
+                structured or "claims" in first or (valid_topic
                 and (topic is None or _matches_unit(first, topic, units))
-                and _grounded(first, fast_rows, allow_quoted_amounts=group_refs is not None)
+                and _grounded(first, fast_rows, allow_quoted_amounts=group_refs is not None))
             ):
                 verdict = validate(first, fast_rows)
                 if verdict is not None:
@@ -655,6 +736,8 @@ def ask(
         )
         if result is not None:
             return result
+        if pending_refs:
+            return confirm_conflict()
         if pending_conflict or receipt_exception:
             return finish_tools({}, {}, None, None)
         return answer("need_evidence", "暂时无法从当前证据验证答案。")
@@ -671,4 +754,6 @@ def ask(
         if problem == "provider_error":
             break
         correction = "按系统的 JSON 格式返回 topic_ref、有效引用和逐字引文。缺关键适用条件请先提问。"
+    if pending_refs:
+        return confirm_conflict()
     return answer("need_evidence", "暂时无法从当前证据验证答案。", model_status=problem)

@@ -79,7 +79,7 @@ TOOLS = [
 
 class ToolCallingChatModel(GroundedChatModel):
     def next_turn(self, trace, messages, evidence_ids, tools_enabled):
-        config = {**self.config, "max_tokens": 768}
+        config = {**self.config, "max_tokens": 1400}
         if tools_enabled:
             # Intermediate responses carry native tool calls, not final JSON text.
             config.pop("response_format", None)
@@ -143,7 +143,7 @@ class ToolCallingChatModel(GroundedChatModel):
             trace.log("model_json_repair", kind="quote_known_field_names")
         if not (
             isinstance(output, dict)
-            and output.get("status") in ("answer", "clarify", "need_evidence")
+            and output.get("status") in ("answer", "clarify", "need_evidence", "conflict")
             and isinstance(output.get("answer"), str)
             and output["answer"].strip()
             and isinstance(output.get("citations"), list)
@@ -154,6 +154,7 @@ class ToolCallingChatModel(GroundedChatModel):
 
 
 def run(harness, trace, context, found, rows, search, lineage, finish, group_search=False):
+    legacy_group = group_search and getattr(harness.model, "structured_claims", False) is not True
     by_ref = {row["ref"]: row for row in rows}
     read = {}
     proposed = None
@@ -187,7 +188,7 @@ def run(harness, trace, context, found, rows, search, lineage, finish, group_sea
     asked_for_feedback = bool(FEEDBACK_REQUEST.search(context["question"]))
     feedback_reminded = False
     reason = "request_budget_exhausted"
-    project_search_pending = group_search and not any(
+    project_search_pending = group_search and not found or legacy_group and not any(
         relevant_clause(context["question"], row["body"]) for row in found[:5]
     )
     must_supplement = False
@@ -195,7 +196,7 @@ def run(harness, trace, context, found, rows, search, lineage, finish, group_sea
     must_read = False
     if group_search:
         messages[0]["content"] += GROUP_ANSWER_PROMPT
-        messages[0]["content"] += "\n逐项核对费用、人员、业务动作及例外条件。项目依据不足时必须补检通用层和纪要，再判断是否可答。"
+        messages[0]["content"] += "\n项目依据不足时补检通用层和记录，再判断是否可答。"
     if project_search_pending:
         messages.append({"role": "user", "content": "先调用 search_docs 查找项目内适用对象和事项均匹配的条款。"})
 
@@ -208,7 +209,7 @@ def run(harness, trace, context, found, rows, search, lineage, finish, group_sea
                 "role": "user",
                 "content": (
                     f"请根据已读正文作最终答复。引用仅限 {', '.join(sorted(read))}。"
-                    "金额须能在所引用的逐字引文中找到。问是否可报或找谁审批，优先省略金额，只写结论。"
+                    "用逐字原句支撑每一项结论。"
                 ),
             })
         required = None
@@ -276,20 +277,20 @@ def run(harness, trace, context, found, rows, search, lineage, finish, group_sea
                         else:
                             queries.add(key)
                             query = value
-                            if group_search and name == "supplement_search":
+                            if legacy_group and name == "supplement_search":
                                 query = f'{context["question"]} {value}'
                             matches = search(query, name == "search_docs")
-                            if group_search:
+                            if legacy_group:
                                 matches = sorted(matches, key=lambda row: (
                                     not relevant_clause(context["question"], row["body"]),
                                     -source_authority(row["source_type"])["source_weight"],
                                 ))
                             supplemented |= name == "supplement_search"
                             project_search_pending = False
-                            must_supplement = group_search and not supplemented and not any(
+                            must_supplement = legacy_group and not supplemented and not any(
                                 relevant_clause(context["question"], row["body"]) for row in matches[:5]
                             )
-                            if group_search and name == "supplement_search":
+                            if legacy_group and name == "supplement_search":
                                 must_read = any(
                                     row["source_type"] in SIGNED_SOURCES
                                     and relevant_clause(context["question"], row["body"])
@@ -311,7 +312,7 @@ def run(harness, trace, context, found, rows, search, lineage, finish, group_sea
                         if row is None:
                             result = {"error": "not_available_in_scope"}
                         else:
-                            if group_search and not supplemented and not relevant_clause(context["question"], row["body"]):
+                            if legacy_group and not supplemented and not relevant_clause(context["question"], row["body"]):
                                 must_supplement = True
                             read[value] = row
                             must_read = False
@@ -319,6 +320,7 @@ def run(harness, trace, context, found, rows, search, lineage, finish, group_sea
                                 **harness._evidence(row),
                                 "valid_from": row["valid_from"],
                                 "valid_until": row["valid_until"],
+                                "conditions": row["conditions"],
                                 "replacement_chain": lineage(row),
                                 "related_refs": sorted(
                                     (set(REF.findall(row["body"])) & by_ref.keys())
@@ -405,7 +407,7 @@ def run(harness, trace, context, found, rows, search, lineage, finish, group_sea
                 "若已读正文足够，删除基于未读条款的陈述及其 citations、quotes，"
                 "直接用已读的决定性条款作答。若未读条款确有必要且工具仍可用，先用 read_clause_context。"
             )
-        if group_search and output and output["status"] == "answer":
+        if legacy_group and output and output["status"] == "answer":
             quotes = output.get("quotes")
             quote_amounts = {
                 value for item in (quotes if isinstance(quotes, list) else [])

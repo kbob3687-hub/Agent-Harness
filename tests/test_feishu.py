@@ -5,6 +5,7 @@ from contextlib import closing
 from datetime import datetime
 from hashlib import sha256
 from http.client import HTTPConnection
+from io import BytesIO
 import json
 import re
 from pathlib import Path
@@ -13,6 +14,7 @@ from tempfile import TemporaryDirectory
 from threading import Event, Thread
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError, URLError
 
 from agent_harness.feishu import (
     COMMENT, EDIT, FeishuClient, FeishuError, bind, change_for_review, classify_baseline, enqueue,
@@ -160,6 +162,47 @@ class FeishuFlowTests(unittest.TestCase):
             self.assertEqual(result["citations"][0]["url"], URL)
             self.assertIsNone(result["feedback"])
 
+    def test_classification_and_confirmed_deletion_leave_prior_release_replayable(self):
+        from datetime import datetime, timedelta, timezone
+        from agent_harness.harness import instant
+        from agent_harness.hybrid import _pool
+
+        h = self.harness
+        baseline = h._release()["name"]
+        effective = instant((datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat())
+        at = instant(datetime.now(timezone.utc).isoformat())
+
+        def rows(release):
+            result, _, _ = _pool(h, "q_owner", h._release(release), "qinghe", at)
+            return {row["ref"]: (row["source_type"], row["body"]) for row in result}
+
+        original = rows(baseline)
+        classified = classify_baseline(h, "q_owner", URL, 1, "sop", effective)["release"]
+        self.assertNotEqual(baseline, classified)
+        self.assertEqual(rows(baseline), original)
+        signed = rows(classified)
+        self.assertTrue(any(kind == "sop" and "旧段落" in body for kind, body in signed.values()))
+        before = self.db.execute("SELECT body FROM feishu_blocks WHERE document='qinghe_doc' AND block_id='kit'").fetchone()[0]
+        with self.db:
+            batch = self.db.execute("""INSERT INTO feishu_batches(document,from_revision,to_revision,from_observed,to_observed)
+                                     VALUES('qinghe_doc',1,2,?,?)""", (effective, at)).lastrowid
+            self.db.execute("INSERT INTO feishu_changes(batch,block_id,kind,before) VALUES(?, 'kit', 'deleted', ?)",
+                            (batch, before))
+        stage_changes(h)
+        candidate, family, target = self.db.execute(
+            """SELECT a.id,r.family,json_extract(a.extraction,'$.target_ref')
+               FROM feishu_rule_reviews r JOIN raw_candidates a ON r.candidate=a.id"""
+        ).fetchone()
+        self.assertIn(target, rows(None))
+        approved = self.run_command("review_approve", actor="q_owner", candidate=candidate, family=family,
+                                    effective_from=at, operation="withdraw", replaces=target)
+        published = self.run_command("review_publish", actor="q_owner", candidate=candidate,
+                                     revision=approved["revision"])
+        self.assertEqual(published["withdrawn_ref"], target)
+        self.assertNotIn(target, rows(None))
+        self.assertEqual(rows(classified), signed)
+        self.assertEqual(rows(baseline), original)
+
     def test_rebind_indexes_legacy_baseline_even_if_subscription_fails(self):
         doc = "old_doc"
         url = "https://example.feishu.cn/docx/" + doc
@@ -248,7 +291,7 @@ class FeishuFlowTests(unittest.TestCase):
         candidate, = stage_review(self.harness, "dual", row, Extractor())["result"]["candidates"]
         self.assertEqual(stage_review(self.harness, "dual", row)["result"]["candidates"], [candidate])
         approval = dict(candidate=candidate, family="kit", effective_from=EFFECTIVE,
-                        rule_text=AFTER, amount=360, unit="场")
+                        rule_text=AFTER, amount=360, unit="场", replaces="Q01#kit")
         self.assertEqual(self.run_command("review_approve", actor="dual", **approval)["status"], "deny")
         approved = self.run_command("review_approve", actor="q_owner", **approval)
         self.assertEqual(approved["replaces"], "Q01#kit")
@@ -401,7 +444,8 @@ class FeishuFlowTests(unittest.TestCase):
         row = change_for_review(self.harness, "q_reader", change)
         candidate, = stage_review(self.harness, "q_reader", row)["result"]["candidates"]
         approved = self.run_command("review_approve", actor="q_owner", candidate=candidate, family="kit",
-                                    effective_from=EFFECTIVE, rule_text=AFTER, amount=360, unit="场")
+                                    effective_from=EFFECTIVE, rule_text=AFTER, amount=360, unit="场",
+                                    replaces="Q01#kit")
         self.run_command("review_publish", actor="q_owner", candidate=candidate, revision=approved["revision"])
         self.assertEqual(api.post("/api/ask", headers=headers, json=req).json()["result"]["amount"], 300)
         clock.now.return_value = datetime.fromisoformat(EFFECTIVE)
@@ -452,6 +496,148 @@ class FeishuFlowTests(unittest.TestCase):
                 reply = group_answer(self.harness, "今天每场物料能报多少")
                 self.assertIn("青禾还是松果", reply["answer"])
 
+    def test_explicit_group_comparison_uses_project_evidence_and_shared_advisory(self):
+        from unittest.mock import Mock
+
+        songguo_url = "https://demo.feishu.cn/docx/songguo_limits"
+        minutes_url = "https://demo.feishu.cn/docx/shared_minutes"
+        documents = (
+            ("s_owner", "songguo", songguo_url, "sop", "松果现场物料采购每场上限 620 元。"),
+            ("q_owner", "qinghe", minutes_url, "minutes",
+             "站会结论：现场物料采购按青禾和松果各自的「物料采购」条款执行。"),
+        )
+        for owner, workspace, url, kind, text in documents:
+            client = DemoClient()
+            client.blocks = {"rule": text}
+            bind(self.harness, owner, workspace, url, client)
+            classify_baseline(self.harness, owner, url, client.revision, kind, EFFECTIVE)
+
+        def generate(trace, context, evidence):
+            rule = next(item for item in evidence if "上限" in item["body"])
+            self.assertIn("「物料采购」", context["question"])
+            self.assertNotIn("青禾" if rule["space"] == "songguo" else "松果", context["question"])
+            return GroupModel._summary(rule), None
+
+        model = Mock()
+        model.generate.side_effect = generate
+        self.harness.model = model
+        with patch.dict("os.environ", {
+            "FEISHU_GROUP_PROJECTS": "qinghe,songguo",
+            "FEISHU_GROUP_SHARED_DOCS": "Q01,docx:songguo_limits,docx:shared_minutes",
+        }):
+            result = group_answer(self.harness, "青禾和松果现场物料采购上限分别多少？")
+            self.assertTrue(result["comparison"])
+            self.assertRegex(result["answer"], r"【青禾】[^\n]+300")
+            self.assertRegex(result["answer"], r"【松果】[^\n]+620")
+            self.assertEqual(result["advisory_sources"][0]["url"], minutes_url)
+            self.assertIn(songguo_url, {source["url"] for source in result["citations"]})
+            model.reset_mock()
+            denied = group_answer(self.harness, "青禾和云帆现场物料采购上限分别多少？")
+            self.assertIn("未授权", denied["answer"])
+            self.assertEqual(denied["citations"], [])
+            model.generate.assert_not_called()
+
+    def test_group_answers_current_rules_and_historical_cases_independently(self):
+        archive = "https://demo.feishu.cn/docx/archived_review"
+        case = "复盘：2025 年青禾场次因加急物料审批遗漏，导致单周超支 2.4 万元。"
+        client = DemoClient()
+        client.blocks = {"review": case}
+        bind(self.harness, "q_owner", "qinghe", archive, client)
+        classify_baseline(self.harness, "q_owner", archive, client.revision, "archived", EFFECTIVE)
+        clock = self.enterContext(patch("agent_harness.feishu_bot.datetime", wraps=datetime))
+        clock.now.return_value = datetime.fromisoformat("2026-11-30T11:51:00+08:00")
+        query = "青禾现场物料采购每场上限多少？去年出现过什么踩坑？"
+        with patch.dict("os.environ", {"FEISHU_GROUP_SHARED_DOCS": "Q01,docx:archived_review"}):
+            result = group_answer(self.harness, query)
+            self.assertEqual(result["amount"], 300)
+            self.assertEqual(result["historical_cases"][0]["body"], case)
+            self.assertNotIn(archive, [citation["url"] for citation in result["citations"]])
+            historical_only = group_answer(self.harness, "青禾去年有哪些历史踩坑？")
+            self.assertEqual(historical_only["historical_cases"][0]["url"], archive)
+            self.assertEqual(historical_only["citations"], [])
+            for question in ("青禾去年打车有什么踩坑？", "青禾前年有什么踩坑？"):
+                self.assertEqual(group_answer(self.harness, question)["historical_cases"], [])
+        with patch.dict("os.environ", {"FEISHU_GROUP_SHARED_DOCS": "Q01"}):
+            result = group_answer(self.harness, query)
+            self.assertEqual(result["amount"], 300)
+            self.assertEqual(result["historical_cases"], [])
+            self.assertNotIn("2.4 万元", result["answer"])
+
+    def test_group_clarification_resumes_scoped_user_turns_through_api(self):
+        from contextlib import nullcontext
+        from io import BytesIO
+        from unittest.mock import Mock
+        try:
+            from fastapi.testclient import TestClient
+            from agent_harness import web_api
+        except ImportError:
+            self.skipTest("需要工作台的 FastAPI 与 HTTP 测试依赖")
+
+        self.enterContext(patch.object(web_api, "DB_PATH", self.database))
+        self.enterContext(patch.dict("os.environ", {
+            "FEISHU_GROUP_ID": "oc_test", "FEISHU_BOT_OPEN_ID": "ou_bot",
+            "FEISHU_GROUP_API_TOKEN": "bridge", "FEISHU_GROUP_SHARED_DOCS": "Q01",
+            "FEISHU_GROUP_PROJECTS": "qinghe,songguo",
+        }))
+        api = self.enterContext(TestClient(web_api.app))
+        results = {}
+
+        def backend(request, timeout):
+            response = api.post("/api/ask", content=request.data, headers=dict(request.header_items()))
+            self.assertEqual(response.status_code, 200)
+            results[json.loads(request.data)["feishu_message_id"]] = response.json()["result"]
+            return nullcontext(BytesIO(response.content))
+
+        self.enterContext(patch("agent_harness.feishu_bot.urlopen", side_effect=backend))
+        client = Mock()
+        client.reply_card.side_effect = lambda message_id, _: message_id + "_bot"
+
+        def message(key, text, user="ou_reader", **refs):
+            message_id = "om_" + key
+            self.assertTrue(enqueue_message(self.db, {"event": {
+                "sender": {"sender_type": "user", "sender_id": {"open_id": user}},
+                "message": dict(message_id=message_id, chat_id="oc_test", chat_type="group",
+                                message_type="text", content=json.dumps({"text": "@bot " + text}),
+                                mentions=[{"key": "@bot", "id": {"open_id": "ou_bot"}}], **refs),
+            }}))
+            self.assertTrue(process_message(self.db, client))
+            return results[message_id]
+
+        original = "现场物料采购每场最多报多少？"
+        self.assertIn("projects", message("question", original)["clarification"])
+        foreign = message("foreign", "青禾项目", "ou_other", parent_id="om_question_bot")
+        separate = message("separate", "青禾项目", thread_id="omt_other")
+        self.assertIsNone(foreign["continued_from"])
+        self.assertIsNone(separate["continued_from"])
+        resumed = message("selection", "青禾项目")
+        self.assertEqual(resumed["continued_from"], "om_question")
+        self.assertEqual(resumed["amount"], 300)
+        self.assertIn(original, resumed["effective_question"])
+        self.assertIsNone(message("later", "青禾项目")["continued_from"])
+
+        with patch.dict("os.environ", {"FEISHU_GROUP_PROJECTS": "qinghe"}):
+            original = "青禾现场物料采购每场最多报多少？"
+            actual_ask = Harness.ask
+
+            def ask(h, actor, workspace, question, *args, **kwargs):
+                if question == original:
+                    return {"result": {"status": "clarify", "space": workspace, "answer": "请补充场次类型。"},
+                            "events": []}
+                return actual_ask(h, actor, workspace, question, *args, **kwargs)
+
+            with patch.object(Harness, "ask", autospec=True, side_effect=ask):
+                self.assertEqual(message("details", original)["clarification"], {"workspace": "qinghe"})
+                resumed = message("ordinary", "普通场", parent_id="om_details_bot")
+                self.assertEqual(resumed["continued_from"], "om_details")
+                self.assertEqual(resumed["amount"], 300)
+                self.assertIn("普通场", resumed["effective_question"])
+
+        self.assertIn("projects", message("revocation", "每场现场物料能报多少？")["clarification"])
+        with patch.dict("os.environ", {"FEISHU_GROUP_PROJECTS": "qinghe"}):
+            denied = message("revoked", "松果项目")
+        self.assertIn("未授权", denied["answer"])
+        self.assertEqual(denied["citations"], [])
+
     def test_group_folder_reconciles_new_removed_and_revoked_docs(self):
         from unittest.mock import Mock
 
@@ -470,6 +656,12 @@ class FeishuFlowTests(unittest.TestCase):
             self.assertIn("青禾还是松果", reply["answer"])
             reply = group_answer(self.harness, "查原文：松果新材料特别流程")
             self.assertEqual([c["body"] for c in reply["citations"]], [body])
+            client.folder_files.side_effect = FeishuError("飞书 API HTTP 403", code=1061004)
+            with self.assertLogs(level="ERROR"):
+                reply = group_answer(self.harness, "查原文：松果新材料特别流程")
+            self.assertIn("机器人无权读取群资料文件夹", reply["answer"])
+            self.assertEqual((reply["citations"], reply["pending"]), ([], []))
+            client.folder_files.side_effect = None
             client.snapshot.side_effect = FeishuError("无权限")
             reply = group_answer(self.harness, "查原文：松果新材料特别流程")
             self.assertIn("未绑定【松果】", reply["answer"])
@@ -479,6 +671,111 @@ class FeishuFlowTests(unittest.TestCase):
             reply = group_answer(self.harness, "查原文：松果新材料特别流程")
             self.assertIn("未绑定【松果】", reply["answer"])
             self.assertEqual(reply["citations"], [])
+
+    def test_configured_project_discovers_and_refreshes_without_promoting_revisions(self):
+        from unittest.mock import Mock
+
+        projects = Path(self.database).with_name("site-projects.json")
+        projects.write_text(json.dumps({
+            "spaces": {"orchid": {"name": "兰舟", "owner": "兰舟负责人"}},
+            "actors": {
+                "site_reader": {"member": ["team", "orchid"], "owner": []},
+                "site_owner": {"member": ["orchid"], "owner": ["orchid"]},
+            },
+        }), encoding="utf-8")
+        doc = "orchid_handbook"
+        url = f"https://demo.feishu.cn/docx/{doc}"
+        first = "兰舟正式驻场员工每日午餐补贴上限为 42 元。"
+        second = first.replace("42", "48")
+        client = Mock()
+        client.folder_files.return_value = [
+            {"token": doc, "name": "兰舟活动规范", "type": "docx", "url": url},
+            {"token": "unassigned", "name": "无法归属的资料", "type": "docx"},
+        ]
+
+        def snapshot(token, since):
+            if token != doc:
+                return 1, "无法归属的资料", EFFECTIVE, {"lunch": "午餐金额 99 元。"}
+            when = f"2026-11-{26 + client.revision}T00:00:00.000000+08:00"
+            blocks = {"lunch": {1: first, 2: second, 3: second.replace("48", "65")}[client.revision]}
+            return client.revision, "兰舟活动规范", when, blocks if since != client.revision else None
+
+        client.snapshot.side_effect = snapshot
+        with patch.dict("os.environ", {
+            "AGENT_HARNESS_PROJECT_CONFIG": str(projects), "FEISHU_GROUP_ACTOR": "site_reader",
+            "FEISHU_GROUP_SOURCE_FOLDER": "https://demo.feishu.cn/drive/folder/site",
+        }), patch("agent_harness.feishu_group_sources.FeishuClient", return_value=client), \
+             patch("agent_harness.feishu_group_sources.logging.warning"):
+            h = Harness(self.db)
+            client.revision = 1
+            result = group_answer(h, "兰舟实习生午餐报多少？")
+            self.assertTrue(result["reference_only"])
+            self.assertIsNone(result["amount"])
+            self.assertEqual(result["citations"][0]["body"], first)
+            self.assertIsNone(self.db.execute("SELECT 1 FROM feishu_documents WHERE id='unassigned'").fetchone())
+            client.revision = 2
+            result = group_answer(h, "查原文：兰舟午餐")
+            self.assertEqual(result["citations"][0]["body"], second)
+            self.assertEqual(classify_baseline(h, "site_owner", doc, 2, "sop", "2099-01-01T00:00:00+08:00")["status"],
+                             "classified")
+            client.revision = 3
+            result = group_answer(h, "兰舟午餐补贴上限多少？")
+            self.assertIsNone(result.get("amount"))
+            self.assertFalse(result["citations"])
+            revisions = self.db.execute(
+                """SELECT f.revision,s.revision FROM feishu_documents f
+                   JOIN feishu_indexed_sources s ON s.document=f.id WHERE f.id=?""", (doc,)
+            ).fetchone()
+            self.assertEqual(tuple(revisions), (3, 2))
+            client.snapshot.side_effect = FeishuError("读取超时", retryable=True)
+            result = group_answer(h, "兰舟午餐补贴上限多少？")
+            self.assertIn("暂时无法核对", result["answer"])
+            self.assertFalse(result["citations"])
+
+    def test_group_document_links_use_only_currently_readable_listed_documents(self):
+        from unittest.mock import Mock
+
+        songguo = "https://demo.feishu.cn/docx/songguo_new"
+        qinghe = "https://demo.feishu.cn/docx/qinghe_new"
+        body = "松果新材料的特别流程见此段。"
+        saved_body = "青禾的材料领用需要登记。"
+        with self.db:
+            self.db.execute("INSERT INTO feishu_documents VALUES(?,?,?,?,?,?)",
+                            ("qinghe_new", "qinghe", "青禾新材料", qinghe, 1, EFFECTIVE))
+            self.db.execute("INSERT INTO feishu_blocks VALUES(?,?,?,?)",
+                            ("qinghe_new", "saved", 0, saved_body))
+        snapshots = {
+            "songguo_new": (1, "松果新材料", EFFECTIVE, {"paragraph": body}),
+            "qinghe_new": (2, "青禾新材料", EFFECTIVE, {"paragraph": "青禾领用流程有待核对的新修订。"}),
+        }
+        client = Mock()
+        client.folder_files.side_effect = FeishuError("飞书 API HTTP 403", code=1061004)
+        client.snapshot.side_effect = lambda token, since: snapshots[token]
+        with patch.dict("os.environ", {
+            "FEISHU_GROUP_SOURCE_FOLDER": "https://demo.feishu.cn/drive/folder/forbidden",
+            "FEISHU_GROUP_SOURCE_DOCS": f"{songguo}?from=drive,{qinghe},{songguo}",
+            "FEISHU_GROUP_SHARED_DOCS": "Q01,docx:songguo_new",
+        }), patch("agent_harness.feishu_group_sources.FeishuClient", return_value=client):
+            reply = group_answer(self.harness, "查原文：松果新材料特别流程")
+            citation, = reply["citations"]
+            self.assertEqual((citation["url"], citation["body"]), (songguo, body))
+            self.assertEqual(client.snapshot.call_count, 2)
+
+            def snapshot(token, since):
+                if token == "songguo_new":
+                    raise FeishuError("无权限")
+                return snapshots[token]
+
+            client.snapshot.side_effect = snapshot
+            with self.assertLogs(level="WARNING"):
+                denied = group_answer(self.harness, "查原文：松果新材料特别流程")
+                allowed = group_answer(self.harness, "查原文：青禾新材料领用")
+            self.assertIn("未绑定【松果】", denied["answer"])
+            self.assertEqual((denied["citations"], denied["pending"]), ([], []))
+            citation, = allowed["citations"]
+            self.assertEqual((citation["url"], citation["body"]),
+                             (qinghe, snapshots["qinghe_new"][3]["paragraph"]))
+            client.folder_files.assert_not_called()
 
     def test_group_uses_verified_songguo_revision_without_qinghe_clues(self):
         from unittest.mock import Mock
@@ -772,6 +1069,30 @@ class FeishuFlowTests(unittest.TestCase):
 
 
 class FeishuClientTests(unittest.TestCase):
+    def test_feishu_read_retries_transport_failure_without_retrying_mutations(self):
+        client = FeishuClient(None, None)
+        with patch("agent_harness.feishu.urlopen",
+                   side_effect=[URLError("timeout"), BytesIO(b'{"code":0}')]) as opened, \
+             patch("agent_harness.feishu.sleep"):
+            self.assertEqual(client._request("/drive/v1/files")["code"], 0)
+            self.assertEqual(opened.call_count, 2)
+        with patch("agent_harness.feishu.urlopen", side_effect=URLError("timeout")) as opened:
+            with self.assertRaises(FeishuError):
+                client._request("/im/v1/messages", method="POST")
+            self.assertEqual(opened.call_count, 1)
+
+    def test_http_errors_preserve_feishu_code_when_present(self):
+        client = FeishuClient(None, None)
+        for body, expected in ((b'{"code":1061004,"msg":"forbidden."}', 1061004), (b"Forbidden", None)):
+            with self.subTest(body=body):
+                response = HTTPError("https://open.feishu.cn", 403, "Forbidden", {}, BytesIO(body))
+                with patch("agent_harness.feishu.urlopen", side_effect=response):
+                    with self.assertRaisesRegex(FeishuError, "飞书 API HTTP 403") as error:
+                        client._request("/drive/v1/files")
+                self.assertEqual(error.exception.code, expected)
+                if expected is not None:
+                    self.assertIn(str(expected), str(error.exception))
+
     def test_blocks_are_paged_at_one_revision_and_text_runs_are_joined(self):
         client = FeishuClient(None, None, "access-token")
 

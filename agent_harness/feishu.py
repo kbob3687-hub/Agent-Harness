@@ -5,12 +5,12 @@ import hashlib
 import json
 import os
 import re
-from time import monotonic, time
+from time import monotonic, sleep, time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
-from .harness import encode, instant, tokens
+from .harness import TZ, encode, instant, tokens
 
 
 EDIT = "drive.file.edit_v1"
@@ -20,7 +20,10 @@ SOURCE_LOOKUP = re.compile(r"^查原文\s*[：:]\s*")
 
 
 class FeishuError(RuntimeError):
-    pass
+    def __init__(self, message, *, code=None, retryable=False):
+        super().__init__(message)
+        self.code = code
+        self.retryable = retryable
 
 
 def _at(seconds):
@@ -57,16 +60,40 @@ class FeishuClient:
             headers["Authorization"] = f"Bearer {token}"
         req = Request(url, encode(body).encode() if body is not None else None,
                       headers, method=method)
+        read_only = method == "GET" or path == "/auth/v3/tenant_access_token/internal"
+        try:
+            return self._read_response(req)
+        except FeishuError as exc:
+            if not read_only or not exc.retryable:
+                raise
+            sleep(1)
+            return self._read_response(req)
+
+    @staticmethod
+    def _read_response(req):
         try:
             with urlopen(req, timeout=10) as response:
                 payload = json.load(response)
         except HTTPError as exc:
+            code = None
             with exc:
-                raise FeishuError(f"飞书 API HTTP {exc.code}") from exc
+                try:
+                    error = json.load(exc)
+                except (OSError, ValueError):
+                    pass
+                else:
+                    if isinstance(error, dict) and type(error.get("code")) is int:
+                        code = error["code"]
+            detail = f"，错误码 {code}" if code is not None else ""
+            retryable = exc.code in (408, 429) or 500 <= exc.code < 600 or code == 99991400
+            raise FeishuError(f"飞书 API HTTP {exc.code}{detail}", code=code, retryable=retryable) from exc
         except (URLError, OSError, ValueError) as exc:
-            raise FeishuError(f"飞书 API 请求失败（{type(exc).__name__}）") from exc
+            raise FeishuError(f"飞书 API 请求失败（{type(exc).__name__}）",
+                              retryable=isinstance(exc, OSError)) from exc
         if payload.get("code") != 0:
-            raise FeishuError(f"飞书 API 错误 {payload.get('code')}: {payload.get('msg')}")
+            code = payload.get("code")
+            raise FeishuError(f"飞书 API 错误 {code}: {payload.get('msg')}", code=code,
+                              retryable=code == 99991400)
         return payload
 
     def _token(self, *, as_bot=False):
@@ -86,10 +113,11 @@ class FeishuClient:
                       method="POST", token=self._token())
 
     def reply_card(self, message_id, card):
-        self._request(f"/im/v1/messages/{message_id}/reply", method="POST",
-                      body={"msg_type": "interactive", "content": encode(card),
-                            "uuid": message_id},
-                      token=self._token(as_bot=True))
+        result = self._request(f"/im/v1/messages/{message_id}/reply", method="POST",
+                               body={"msg_type": "interactive", "content": encode(card),
+                                     "uuid": message_id},
+                               token=self._token(as_bot=True))
+        return (result.get("data") or {}).get("message_id")
 
     def send_review_card(self, owner, card, key):
         self._request("/im/v1/messages", query={"receive_id_type": "open_id"},
@@ -202,15 +230,17 @@ def bind(h, actor, workspace, url, client):
     return result
 
 
-def _index_baseline(h, document):
+def _index_baseline(h, document, *, refresh=False):
     db = h.db
     indexed = db.execute(
-        """SELECT r.name, (SELECT count(*) FROM chunks c WHERE c.doc=d.id) AS blocks
+        """SELECT r.name,d.id,d.source_type,s.revision,
+                  (SELECT count(*) FROM chunks c WHERE c.doc=d.id) AS blocks
            FROM feishu_indexed_sources s JOIN docs d ON d.id=s.indexed_doc
            JOIN releases r ON r.seq=d.release_seq WHERE s.document=?""",
         (document["id"],),
     ).fetchone()
-    if indexed:
+    if indexed and (not refresh or indexed["source_type"] != "feishu_baseline"
+                    or indexed["revision"] >= document["revision"]):
         return indexed["name"], indexed["blocks"]
     blocks = db.execute(
         "SELECT block_id,position,body FROM feishu_blocks WHERE document=? ORDER BY position,block_id",
@@ -226,13 +256,22 @@ def _index_baseline(h, document):
         "INSERT INTO releases(name,manifest_sha) VALUES(?,?) RETURNING seq", (release, h.manifest_hash)
     ).fetchone()["seq"]
     digest = hashlib.sha256(encode([tuple(block) for block in blocks]).encode()).hexdigest()
-    ident = int.from_bytes(hashlib.sha256(document["id"].encode()).digest()[:12], "big")
+    identity = f'{document["id"]}:{document["revision"]}' if indexed else document["id"]
+    ident = int.from_bytes(hashlib.sha256(identity.encode()).digest()[:12], "big")
     indexed_doc = f"F{ident}"
     db.execute("INSERT INTO docs VALUES(?,?,?,?,?,?,?)",
                (indexed_doc, seq, document["space"], "feishu_baseline", "space_member",
                 document["observed_at"][:10], digest))
-    db.execute("INSERT INTO feishu_indexed_sources VALUES(?,?,?,?,?)",
+    db.execute("""INSERT INTO feishu_indexed_sources VALUES(?,?,?,?,?)
+                  ON CONFLICT(document) DO UPDATE SET indexed_doc=excluded.indexed_doc,
+                  revision=excluded.revision,title=excluded.title,url=excluded.url""",
                (document["id"], indexed_doc, document["revision"], document["title"], document["url"]))
+    db.execute("INSERT INTO feishu_source_versions VALUES(?,?,?,?,?)",
+               (document["id"], indexed_doc, document["revision"], document["title"], document["url"]))
+    if indexed:
+        db.execute("""INSERT INTO knowledge_retirements(ref,release_seq,effective_from,reason)
+                      SELECT ref,?,?,'source_refresh' FROM chunks WHERE doc=?""",
+                   (seq, document["observed_at"], indexed["id"]))
     for block in blocks:
         suffix = hashlib.sha256(block["block_id"].encode()).hexdigest()[:20].translate(
             str.maketrans("0123456789", "ghijklmnop")
@@ -258,8 +297,10 @@ def classify_baseline(h, actor, document, revision, source_type, effective_from)
     with h.db:
         h.db.execute("BEGIN IMMEDIATE")
         row = h.db.execute(
-            """SELECT f.space,f.revision,s.indexed_doc,s.revision AS indexed_revision
+            """SELECT f.space,f.revision,s.indexed_doc,s.revision AS indexed_revision,s.title,s.url,
+                      d.source_type,d.visibility,d.recorded_on,d.digest,r.name AS release
                FROM feishu_documents f LEFT JOIN feishu_indexed_sources s ON s.document=f.id
+               LEFT JOIN docs d ON d.id=s.indexed_doc LEFT JOIN releases r ON r.seq=d.release_seq
                WHERE f.id=?""",
             (document,),
         ).fetchone()
@@ -271,21 +312,37 @@ def classify_baseline(h, actor, document, revision, source_type, effective_from)
             raise ValueError("指定版本与已入库的飞书快照版本不一致")
         if source_type in ("sop", "policy") and row["revision"] != revision:
             raise ValueError("该快照已发生变更，请按段落核准当前规则")
-        h.db.execute(
-            "UPDATE docs SET source_type=?,recorded_on=? WHERE id=?",
-            (source_type, effective[:10], row["indexed_doc"]),
-        )
-        h.db.execute(
-            "UPDATE rule_windows SET starts=? WHERE ref IN (SELECT ref FROM chunks WHERE doc=?)",
-            (effective, row["indexed_doc"]),
-        )
-        # A Feishu paragraph is its own rule family unless it was reconciled with an existing rule.
-        h.db.execute(
-            """UPDATE chunks SET family='feishurule' || substr(ref,instr(ref,'#')+1)
-               WHERE doc=? AND family='feishubaseline'""",
-            (row["indexed_doc"],),
-        )
-    return {"status": "classified", "revision": revision, "source_type": source_type}
+        blocks = h.db.execute("""SELECT c.*,w.starts AS valid_from FROM chunks c
+                                JOIN rule_windows w ON w.ref=c.ref WHERE c.doc=? ORDER BY c.id""",
+                              (row["indexed_doc"],)).fetchall()
+        if row["source_type"] == source_type and all(b["valid_from"] == effective for b in blocks):
+            release = row["release"]
+        else:
+            release = f"FS{h._release()['seq'] + 1}"
+            seq = h.db.execute("INSERT INTO releases(name,manifest_sha) VALUES(?,?)",
+                               (release, h.manifest_hash)).lastrowid
+            ident = int.from_bytes(hashlib.sha256(f"{document}:{revision}:{seq}".encode()).digest()[:12], "big")
+            indexed_doc = f"F{ident}"
+            h.db.execute("INSERT INTO docs VALUES(?,?,?,?,?,?,?)", (
+                indexed_doc, seq, row["space"], source_type, row["visibility"], row["recorded_on"], row["digest"],
+            ))
+            h.db.execute("INSERT INTO readers SELECT ?,actor FROM readers WHERE doc=?",
+                         (indexed_doc, row["indexed_doc"]))
+            h.db.execute("INSERT INTO feishu_source_versions VALUES(?,?,?,?,?)",
+                         (document, indexed_doc, revision, row["title"], row["url"]))
+            h.db.execute("UPDATE feishu_indexed_sources SET indexed_doc=? WHERE document=?", (indexed_doc, document))
+            for block in blocks:
+                suffix = block["ref"].split("#", 1)[1]
+                ref = f"{indexed_doc}#{suffix}"
+                family = "feishurule" + suffix if block["family"] == "feishubaseline" else block["family"]
+                chunk = h.db.execute("INSERT INTO chunks(ref,doc,family,body,amount,starts) VALUES(?,?,?,?,?,?)",
+                                     (ref, indexed_doc, family, block["body"], block["amount"], effective)).lastrowid
+                h.db.execute("INSERT INTO search(rowid,tokens) SELECT ?,tokens FROM search WHERE rowid=?",
+                             (chunk, block["id"]))
+                h.db.execute("INSERT INTO rule_windows(ref,starts) VALUES(?,?)", (ref, effective))
+                h.db.execute("INSERT INTO knowledge_retirements VALUES(?,?,?,?,?)",
+                             (block["ref"], seq, effective, "reclassify", ref))
+    return {"status": "classified", "revision": revision, "source_type": source_type, "release": release}
 
 
 def _save_blocks(db, doc, blocks):
@@ -369,22 +426,7 @@ def process_next(db, client):
         current = db.execute("SELECT revision FROM feishu_documents WHERE id=?", (doc,)).fetchone()[0]
         if current != previous["revision"]:
             return True
-        batch = None
-        if blocks is not None and revision > current:
-            old = dict(db.execute(
-                "SELECT block_id,body FROM feishu_blocks WHERE document=? ORDER BY position", (doc,)
-            ))
-            batch = db.execute(
-                """INSERT INTO feishu_batches(document,from_revision,to_revision,from_observed,to_observed)
-                   VALUES(?,?,?,?,?)""", (doc, current, revision, previous["observed_at"], observed),
-            ).lastrowid
-            _save_changes(db, batch, old, blocks)
-            db.execute("DELETE FROM feishu_blocks WHERE document=?", (doc,))
-            _save_blocks(db, doc, blocks)
-            db.execute(
-                "UPDATE feishu_documents SET revision=?,title=?,observed_at=? WHERE id=?",
-                (revision, title, observed, doc),
-            )
+        batch = _record_snapshot(db, previous, revision, title, observed, blocks)
         for event in events:
             match = db.execute(
                 """SELECT id FROM feishu_batches WHERE document=? AND from_observed<? AND to_observed>=?
@@ -407,6 +449,25 @@ def process_next(db, client):
                     (time() + 2 ** (event["attempts"] + 1), event["id"]),
                 )
     return True
+
+
+def _record_snapshot(db, previous, revision, title, observed, blocks):
+    if blocks is None or revision <= previous["revision"]:
+        return None
+    doc = previous["id"]
+    old = dict(db.execute(
+        "SELECT block_id,body FROM feishu_blocks WHERE document=? ORDER BY position", (doc,)
+    ))
+    batch = db.execute(
+        """INSERT INTO feishu_batches(document,from_revision,to_revision,from_observed,to_observed)
+           VALUES(?,?,?,?,?)""", (doc, previous["revision"], revision, previous["observed_at"], observed),
+    ).lastrowid
+    _save_changes(db, batch, old, blocks)
+    db.execute("DELETE FROM feishu_blocks WHERE document=?", (doc,))
+    _save_blocks(db, doc, blocks)
+    db.execute("UPDATE feishu_documents SET revision=?,title=?,observed_at=? WHERE id=?",
+               (revision, title, observed, doc))
+    return batch
 
 
 def _save_changes(db, batch, old, new):
@@ -627,9 +688,36 @@ def change_for_review(h, actor, change):
     ).fetchone()
     if not row or not _allowed(h, actor, row["space"]):
         return None
-    if not row["after"] or not row["after"].strip():
-        raise ValueError("只有存在新正文的段落可提交规则审核")
     return row
+
+
+def change_target(h, actor, change):
+    """Find the exact published paragraph affected by the same upstream block."""
+    from .hybrid import _pool
+    from .source_authority import SIGNED_SOURCES
+
+    if not change["before"]:
+        return None
+    at = instant(datetime.now(TZ).isoformat())
+    rows, _, _ = _pool(h, actor, h._release(), change["space"], at)
+    active = {row["ref"]: row for row in rows if row["space"] == change["space"]
+              and row["source_type"] in SIGNED_SOURCES}
+    linked = {row["published_ref"] for row in h.db.execute(
+        """SELECT a.published_ref FROM raw_candidates a JOIN feishu_review_sources v ON v.candidate=a.id
+           JOIN feishu_changes c ON c.id=v.change_id JOIN feishu_batches b ON b.id=c.batch
+           WHERE b.document=? AND c.block_id=? AND c.id<?""",
+        (change["document"], change["block_id"], change["id"]),
+    )}
+    suffix = hashlib.sha256(change["block_id"].encode()).hexdigest()[:20].translate(
+        str.maketrans("0123456789", "ghijklmnop")
+    )
+    linked.update(f'{row["indexed_doc"]}#{suffix}' for row in h.db.execute(
+        "SELECT indexed_doc FROM feishu_source_versions WHERE document=?", (change["document"],),
+    ))
+    targets = [active[ref] for ref in linked & active.keys()]
+    if not targets and change["kind"] == "modified":
+        targets = [row for row in active.values() if row["body"].strip() == change["before"].strip()]
+    return targets[0] if len(targets) == 1 else None
 
 
 def stage_review(h, actor, row, model=None):
@@ -637,7 +725,11 @@ def stage_review(h, actor, row, model=None):
     from .raw_ingest import MAX_FILE_BYTES, WINDOW, _candidate
     from .review import _import_claims
 
-    workspace, change, paragraph = row["space"], row["id"], row["after"]
+    removed = row["kind"] == "deleted"
+    target = change_target(h, actor, row)
+    if removed and (target is None or row["space"] not in h.m["actors"].get(actor, {}).get("owner", ())):
+        raise ValueError("只有负责人可送审能追溯到已签发条款的删除记录")
+    workspace, change, paragraph = row["space"], row["id"], row["before"] if removed else row["after"]
     source = f"{row['title']} ({row['document']})"
     prefix = f"{row['document']}/{row['block_id']}@{row['to_revision']}\n"
     body = prefix + paragraph
@@ -646,12 +738,12 @@ def stage_review(h, actor, row, model=None):
         raise ValueError("该段落超过规则接入大小限制")
     digest = hashlib.sha256(raw).hexdigest()
     projects = {workspace: h.m["spaces"][workspace]["name"]}
-    if model is None:
+    if model is None or removed:
         # Manual review preserves the full paragraph for an explicit Owner decision.
         claims = [dict(
             ref=f"raw-{digest[:12]}:{len(prefix)}-{len(body)}",
             start=len(prefix), end=len(body), quote=paragraph, project=workspace,
-            speaker=None, signal="unclassified", effective_candidate=None,
+            speaker=None, signal="withdrawal" if removed else "unclassified", effective_candidate=None,
             review_status="needs_review",
         )]
     else:
@@ -667,6 +759,9 @@ def stage_review(h, actor, row, model=None):
             candidate for item in raw_claims[:6]
             if (candidate := _candidate(item, paragraph, len(prefix), projects, digest))
         ]
+    if target:
+        for claim in claims:
+            claim.update(target_ref=target["ref"], suggested_family=target["family"])
     trace = Trace(actor, "feishu_stage", {"workspace": workspace, "change": change})
     with h.db:
         return _import_claims(h, trace, actor, workspace, source, body, digest, claims, change)

@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-  ArrowDownRight, ArrowUp, ArrowUpRight, BookOpen, FileText, Layers3,
-  MessageCircle, MoreHorizontal, Plus, ReceiptText, Ticket, Wallet,
+  ArrowDownRight, ArrowUp, ArrowUpRight, BookOpen, ChevronDown, FileText,
+  MoreHorizontal, Plus, ReceiptText, Ticket, Wallet,
 } from 'lucide-react'
 import { api } from '../api'
-import type { AskResponse, DemoPreset, MetaResponse, ResolvedCitation } from '../types'
+import type { AskResponse, DemoPreset, MetaResponse, ResolvedCitation, TraceEvent } from '../types'
+import { HarnessWorkflow, type WorkflowSelection } from './HarnessWorkflow'
 import { Dialog, DocumentExcerpt } from './WorkbenchUi'
 import { errorMessage, modeNames, queryDateLabel, timestamp } from '../workbench'
 
@@ -27,7 +28,12 @@ const statuses: Record<string, [string, string]> = {
 const steps: Record<string, string> = {
   scope: '检查项目与读权', authorize: '检查权限', intent: '识别事项', retrieve: '检索候选',
   model_input: '实际模型输入', model_output: '模型输出', model_validation: '校验模型输出',
-  tool_call: '调用取证工具', auto_route: '选择推理路径', rule_check: '检查条款',
+  model_error: '模型调用出错', model_json_repair: '修复模型 JSON 格式',
+  tool_step: '调用取证工具', tool_rejected: '拒绝工具请求', auto_route: '选择推理路径',
+  rule_check: '检查条款', resolve_as_of: '确定业务时点', resume_intent: '沿用上一轮事项',
+  evidence: '记录依据', advisory_evidence: '记录参考依据', conflict_ticket: '登记冲突工单',
+  supplement_ticket: '登记补证工单', feishu_baseline_lookup: '检索飞书规则',
+  feishu_history_lookup: '查询飞书历史',
   retrieval_skipped: '跳过检索', render: '生成回答', finish: '完成',
 }
 
@@ -87,10 +93,11 @@ function AnswerText({ result }: { result: AskResponse['result'] }) {
 
 export function QaWorkbench({ meta, actor, workspace, asOf, release, mode, onSyncContext, onGoToGovernance, onFeedback }: Props) {
   const [turns, setTurns] = useState<Turn[]>([])
-  const [inspector, setInspector] = useState<{ id: string; ref?: string; kind: 'source' | 'trace' }>()
+  const [inspector, setInspector] = useState<{ id: string; ref?: string; kind: 'source' | 'trace'; selection?: WorkflowSelection }>()
   const [question, setQuestion] = useState('')
   const [previous, setPrevious] = useState<string | null>(null)
-  const [pending, setPending] = useState<{ question: string; actor: string }>()
+  const [pending, setPending] = useState<{ question: string; context: Context }>()
+  const [pendingEvents, setPendingEvents] = useState<TraceEvent[]>([])
   const [error, setError] = useState('')
   const [feedbackId, setFeedbackId] = useState('')
   const [feedback, setFeedback] = useState('')
@@ -109,7 +116,7 @@ export function QaWorkbench({ meta, actor, workspace, asOf, release, mode, onSyn
   const project = meta?.spaces[workspace]?.name ?? workspace
   const context = { actor, workspace, asOf, release, mode }
   const loading = Boolean(pending)
-  const inConversation = inline.length > 0 || pending?.actor === actor
+  const inConversation = inline.length > 0 || pending?.context.actor === actor
 
   useEffect(() => { latest.current?.scrollIntoView({ block: 'nearest' }) }, [pending, turns])
 
@@ -117,14 +124,15 @@ export function QaWorkbench({ meta, actor, workspace, asOf, release, mode, onSyn
     const trimmed = text.trim()
     if (!meta || !trimmed || loading) return
     if (!ctx.asOf) { setError('请先选择要查询的日期。'); return }
-    setPending({ question: trimmed, actor: ctx.actor })
+    setPending({ question: trimmed, context: ctx })
+    setPendingEvents([])
     setError('')
     setNotice('')
     try {
-      const response = await api.ask({
+      const response = await api.askStream({
         actor: ctx.actor, workspace: ctx.workspace, as_of: ctx.asOf, release: ctx.release || null,
         mode: ctx.mode, question: trimmed, continue_from: continueFrom,
-      })
+      }, (event) => setPendingEvents((events) => [...events, event]))
       setTurns((items) => [...items, { question: trimmed, context: ctx, response }])
       setQuestion('')
       setPrevious(null)
@@ -183,7 +191,9 @@ export function QaWorkbench({ meta, actor, workspace, asOf, release, mode, onSyn
   </div>
 
   const demoMenu = <details className="qa-menu">
-    <summary title="演示场景" aria-label="演示场景"><MoreHorizontal size={20} /></summary>
+    <summary title="演示场景" aria-label="演示场景">
+      {inConversation ? <MoreHorizontal size={20} /> : <>演示场景<ChevronDown size={14} aria-hidden /></>}
+    </summary>
     <div className="qa-menu-content">
       <strong>演示场景</strong>
       {meta?.presets.map((item) => <button key={item.id} className="menu-item"
@@ -198,28 +208,19 @@ export function QaWorkbench({ meta, actor, workspace, asOf, release, mode, onSyn
     {!inConversation ? <>
       <div className="ask-hero">
         <div className="hero-content">
-          <h1>这条规则，<br className="hero-break" />怎么执行？</h1>
+          <h1>查项目规则</h1>
           <p>查报销、审批和凭证要求，答案附上可核对的原文。</p>
           {composer}
         </div>
-        <div className="paper-art" aria-hidden="true">
-          <div className="paper-sheet paper-back" />
-          <div className="paper-sheet paper-mid" />
-          <div className="paper-sheet paper-front">
-            <span className="paper-stamp"><Layers3 size={30} strokeWidth={1.4} /></span>
-            <span className="paper-line" /><span className="paper-line" /><span className="paper-line" />
-            <span className="paper-strip" />
+        <aside className="suggestions" aria-labelledby="qa-suggestions-title">
+          <div className="suggestions-heading"><h2 id="qa-suggestions-title">常见问题</h2>{demoMenu}</div>
+          <div className="suggestion-list">
+            {frequent.map(({ title, icon: Icon, question: example }) => <button key={title} type="button"
+              disabled={!meta || loading} onClick={() => void ask((workspace === 'team' ? '' : project) + example)}>
+              <span><Icon size={17} />{title}</span><ArrowUpRight size={16} aria-hidden />
+            </button>)}
           </div>
-        </div>
-      </div>
-      <div className="suggestions">
-        <div className="suggestions-heading"><h2>常见问题</h2>{demoMenu}</div>
-        <div className="suggestion-list">
-          {frequent.map(({ title, icon: Icon, question: example }) => <button key={title} type="button"
-            disabled={!meta || loading} onClick={() => void ask((workspace === 'team' ? '' : project) + example)}>
-            <span><Icon size={17} />{title}</span><ArrowUpRight size={16} />
-          </button>)}
-        </div>
+        </aside>
       </div>
     </> : <>
       <div className="reading-heading">
@@ -228,7 +229,7 @@ export function QaWorkbench({ meta, actor, workspace, asOf, release, mode, onSyn
           <button className="button outline" onClick={newConversation} disabled={loading}><Plus size={16} />新对话</button>
         </div>
       </div>
-      <div className="reading-stream" aria-busy={loading}>
+      <div className="reading-stream">
         {inline.map((t) => {
           const { result, run_id, resolved_citations } = t.response
           const state = statuses[result.status]
@@ -237,6 +238,8 @@ export function QaWorkbench({ meta, actor, workspace, asOf, release, mode, onSyn
               <small>{meta?.spaces[t.context.workspace]?.name ?? t.context.workspace} · {queryDateLabel(t.context.asOf)}</small>
               <p>{t.question}</p>
             </header>
+            <HarnessWorkflow events={t.response.events} mode={t.context.mode}
+              onInspect={(selection) => setInspector({ id: run_id, kind: 'trace', selection })} />
             <div className="answer">
               {state && <div><span className={'badge ' + state[1]}>{state[0]}</span></div>}
               <AnswerText result={result} />
@@ -282,15 +285,19 @@ export function QaWorkbench({ meta, actor, workspace, asOf, release, mode, onSyn
             </div>
           </article>
         })}
-        {pending?.actor === actor && <article className="user-turn">
-          <header className="turn-query"><p>{pending.question}</p></header>
-          <p className="waiting-answer" role="status"><MessageCircle size={18} />正在查找适用的规则…</p>
+        {pending?.context.actor === actor && <article className="user-turn">
+          <header className="turn-query">
+            <small>{meta?.spaces[pending.context.workspace]?.name ?? pending.context.workspace} · {queryDateLabel(pending.context.asOf)}</small>
+            <p>{pending.question}</p>
+          </header>
+          <HarnessWorkflow events={pendingEvents} mode={pending.context.mode} running />
         </article>}
         <div ref={latest} />
       </div>
       <div className="reading-composer">{composer}</div>
     </>}
-    {inspector && inspectedTurn && <Dialog title={inspector.kind === 'trace' ? '回答详情' : '规则依据'} onClose={() => setInspector(undefined)}>
+    {inspector && inspectedTurn && <Dialog title={inspector.kind === 'trace' ? inspector.selection?.label ?? '回答详情' : '规则依据'}
+      onClose={() => setInspector(undefined)}>
       {inspector.kind === 'source' && selectedSource ? <div className="form-stack">
         {sources.length > 1 && <div className="source-options" aria-label="引用条款">
           {sources.map((source) => <button className="pill-button" key={source.ref}
@@ -301,7 +308,8 @@ export function QaWorkbench({ meta, actor, workspace, asOf, release, mode, onSyn
         <CitationDetail key={selectedSource.ref} citation={selectedSource} />
       </div> : <div className="form-stack">
         <p className="muted">回答方式 {modeNames[inspectedTurn.context.mode]} · 运行编号 <code>{inspectedTurn.response.run_id}</code></p>
-        {inspectedTurn.response.events.map((event, index) => <details className="trace-item" key={index}>
+        {inspectedTurn.response.events.map((event, index) => (!inspector.selection || inspector.selection.indexes.includes(index)) &&
+          <details className="trace-item" key={index}>
           <summary>{steps[event.step] ?? event.step}<small>{typeof event.elapsed_ms === 'number' ? event.elapsed_ms.toFixed(1) + 'ms' : '—'}</small></summary>
           <pre>{JSON.stringify(event, null, 2)}</pre>
         </details>)}
