@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import closing
+from datetime import datetime
 import hashlib
+import hmac
 import json
+import logging
 import os
 from pathlib import Path
 import sqlite3
@@ -12,16 +16,18 @@ from tempfile import TemporaryDirectory
 from threading import Lock
 from typing import Annotated, Any, Literal
 
-from fastapi import FastAPI, HTTPException, Header
+from fastapi import Depends, FastAPI, HTTPException, Header, Request
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .embeddings import BgeEmbedder
 from .feishu import FeishuClient, FeishuError, bind, change_for_review, recent_changes, stage_review
-from .feishu_bot import DEMO_PREFIX, authorized_group, group_answer, group_demo_answer
+from .feishu_bot import DEMO_PREFIX, authorized_group, group_demo_answer, group_message_answer
 from .feishu_feedback import decide as decide_feishu_feedback
 from .grounded_model import GroundedChatModel
-from .harness import Harness, ROOT, execute, instant
+from .harness import Harness, ROOT, TZ, encode, execute, instant
 from .model_client import ChatModel
 from .raw_ingest import ExtractionModel, MAX_FILE_BYTES, stage_sources
 from .source_authority import source_authority
@@ -107,7 +113,7 @@ DEMO_PRESETS = [
 
 _EMBEDDER: BgeEmbedder | None = None
 _INIT_LOCK = Lock()
-MODES = {"template", "auto", "tool_agent", "hybrid", "harness", "scoped_bm25", "rag", "bare"}
+MODES = {"template", "subsidy_demo", "auto", "tool_agent", "hybrid", "harness", "scoped_bm25", "rag", "bare"}
 
 
 def _get_embedder() -> BgeEmbedder:
@@ -163,12 +169,13 @@ def _read_source_text(doc_id: str, h: Harness, db: sqlite3.Connection) -> dict[s
     if doc_id in h.docs:
         meta = h.docs[doc_id]
         path = h.pack / meta["path"]
-        if path.exists():
+        indexed = db.execute("SELECT digest FROM docs WHERE id=?", (doc_id,)).fetchone()
+        if path.is_file() and indexed and hashlib.sha256(raw := path.read_bytes()).hexdigest() == indexed["digest"]:
             return {
                 "doc_id": doc_id,
                 "title": meta["title"],
                 "path": meta["path"],
-                "content": path.read_text("utf-8-sig"),
+                "content": raw.decode("utf-8-sig"),
             }
     row = db.execute(
         "SELECT r.* FROM raw_candidates r JOIN chunks c ON c.ref=r.published_ref WHERE c.doc=?",
@@ -217,8 +224,11 @@ def _enrich_citations(
             (ref,),
         ).fetchone()
         doc_info = _read_source_text(row["doc"], h, db)
+        predecessor = row["replaces"]
+        if predecessor and not _visible_refs([predecessor], h, actor, h._release(release)["seq"], project):
+            predecessor = None
         source = db.execute(
-            "SELECT url,revision FROM feishu_indexed_sources WHERE indexed_doc=?", (row["doc"],)
+            "SELECT url,revision FROM feishu_source_versions WHERE indexed_doc=?", (row["doc"],)
         ).fetchone()
         items.append(
             {
@@ -232,7 +242,7 @@ def _enrich_citations(
                 "amount": row["amount"],
                 "starts": row["starts"],
                 "ends": row["ends"],
-                "replaces": row["replaces"],
+                "replaces": predecessor,
                 "source_type": row["source_type"],
                 **source_authority(row["source_type"]),
                 "feishu_url": source["url"] if source else None,
@@ -265,10 +275,11 @@ class AskRequest(BaseModel):
     actor: str
     workspace: str | None = None
     question: str
-    as_of: str = "2026-11-22T10:00:00+08:00"
+    as_of: str = Field(default_factory=lambda: datetime.now(TZ).isoformat())
     release: str | None = None
-    mode: str = "template"
+    mode: str = "auto"
     continue_from: str | None = None
+    feishu_message_id: str | None = None
 
 
 class FeedbackRequest(BaseModel):
@@ -322,6 +333,9 @@ class ApproveCandidateRequest(BaseModel):
     replaces: str | None = None
     amount: int | None = None
     unit: str | None = None
+    operation: Literal["parallel", "replace", "withdraw"] | None = None
+    conditions: dict[str, str] | None = None
+    source_type: Literal["sop", "policy", "minutes", "chat", "case"] = "sop"
 
 
 class PublishCandidateRequest(BaseModel):
@@ -339,11 +353,49 @@ class CompareRequest(BaseModel):
     modes: list[str] = Field(default_factory=lambda: ["bare", "rag", "auto"], min_length=1, max_length=7)
 
 
-app = FastAPI(title="Agent Harness Workbench API", version="0.1.0")
+async def _bind_request_actor(request: Request):
+    """Trusted deployments bind actor IDs to credentials. Local demos can switch actors."""
+    configured = os.environ.get("AGENT_HARNESS_ACTOR_TOKENS")
+    if configured is None:
+        return
+    if request.url.path == "/api/ask" and authorized_group(
+        request.headers.get("x-feishu-group-id"), request.headers.get("x-feishu-group-token")
+    ):
+        return
+    try:
+        credentials = json.loads(configured)
+        valid = isinstance(credentials, dict) and bool(credentials) and all(
+            isinstance(secret, str) and secret and actor for actor, secret in credentials.items()
+        ) and len(set(credentials.values())) == len(credentials)
+    except (TypeError, ValueError):
+        valid = False
+    if not valid:
+        raise HTTPException(503, "服务端身份配置无效。")
+    scheme, _, token = request.headers.get("authorization", "").partition(" ")
+    actor = next((name for name, secret in credentials.items()
+                  if hmac.compare_digest(token.encode(), secret.encode())), None)
+    if scheme.lower() != "bearer" or actor is None:
+        raise HTTPException(401, "需要有效的团队访问凭据。")
+    if request.method == "POST":
+        try:
+            body = await request.json()
+        except ValueError as exc:
+            raise HTTPException(400, "请求正文必须为 JSON 对象。") from exc
+        expected = body.get("actor") if isinstance(body, dict) else None
+    elif request.url.path in {"/api/knowledge", "/api/tickets", "/api/review/candidates", "/api/feishu/changes"}:
+        expected = request.query_params.get("actor")
+    else:
+        expected = actor
+    if expected != actor:
+        raise HTTPException(403, "请求身份与团队凭据不一致。")
+    request.state.actor = actor
+
+
+app = FastAPI(title="Agent Harness Workbench API", version="0.1.0", dependencies=[Depends(_bind_request_actor)])
 
 
 @app.get("/api/meta")
-def get_meta(x_deepseek_key: str | None = Header(default=None)):
+def get_meta(x_deepseek_key: str | None = Header(default=None), request: Request = None):
     with closing(_ensure_db()) as db:
         h = Harness(db)
         releases = [
@@ -352,7 +404,8 @@ def get_meta(x_deepseek_key: str | None = Header(default=None)):
         ]
         available_releases = list(h.m.get("releases", {}).keys())
         return {
-            "actors": h.m["actors"],
+            "actors": {actor: data for actor, data in h.m["actors"].items()
+                       if request is None or getattr(request.state, "actor", actor) == actor},
             "spaces": h.m["spaces"],
             "releases": releases,
             "available_releases": available_releases,
@@ -381,34 +434,37 @@ def post_ask(
                         return {"result": group_demo_answer(h, req.question[match.end():2000])}
                 return {"result": group_demo_answer(h, req.question[match.end():2000])}
         with closing(_ensure_db()) as db:
-            return {"result": group_answer(Harness(db), req.question[:2000])}
-    api_key = _resolve_api_key(x_deepseek_key)
-    mode = req.mode
-    if mode not in MODES:
+            return {"result": group_message_answer(Harness(db), x_feishu_group_id,
+                                                   req.feishu_message_id, req.question[:2000])}
+    return _run_ask(req, _validate_ask(req, x_deepseek_key))
+
+
+def _validate_ask(req: AskRequest, header_key: str | None) -> str | None:
+    api_key = _resolve_api_key(header_key)
+    if req.mode not in MODES:
         raise HTTPException(status_code=400, detail="未知的推理模式。")
     if not req.question.strip():
         raise HTTPException(status_code=400, detail="请输入业务问题。")
-    if mode != "template" and not api_key:
+    if req.mode not in ("template", "subsidy_demo") and not api_key:
         raise HTTPException(
             status_code=400,
             detail="当前未检测到 DEEPSEEK_API_KEY。请切换为「template 离线演示模式」，或在右上角临时填入 DeepSeek API Key。",
         )
+    return api_key
+
+
+def _run_ask(req: AskRequest, api_key: str | None, *, on_trace=None):
+    mode = req.mode
+    ask_params = dict(
+        actor=req.actor, workspace=req.workspace, question=req.question, as_of=req.as_of,
+        release=req.release or None, continue_from=req.continue_from or None,
+        on_trace=on_trace,
+    )
     with closing(_ensure_db()) as db:
         h = Harness(db)
         try:
-            if mode == "template":
-                trace = execute(
-                    db,
-                    h,
-                    "ask",
-                    actor=req.actor,
-                    workspace=req.workspace,
-                    question=req.question,
-                    as_of=req.as_of,
-                    release=req.release or None,
-                    mode="template",
-                    continue_from=req.continue_from or None,
-                )
+            if mode in ("template", "subsidy_demo"):
+                trace = execute(db, h, "ask", mode=mode, **ask_params)
             else:
                 hybrid_mode = mode in ("harness", "hybrid")
                 if mode in ("auto", "tool_agent"):
@@ -419,21 +475,9 @@ def post_ask(
                     adapter = ChatModel
                 with closing(adapter.connect(api_key)) as model:
                     h.model = model
-                    effective_mode = "hybrid" if hybrid_mode else mode
                     if hybrid_mode or mode == "auto":
                         h.embedder = _get_embedder()
-                    trace = execute(
-                        db,
-                        h,
-                        "ask",
-                        actor=req.actor,
-                        workspace=req.workspace,
-                        question=req.question,
-                        as_of=req.as_of,
-                        release=req.release or None,
-                        mode=effective_mode,
-                        continue_from=req.continue_from or None,
-                    )
+                    trace = execute(db, h, "ask", mode=mode, **ask_params)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -444,7 +488,7 @@ def post_ask(
                 if ref not in citations:
                     citations.append(ref)
         resolved = _enrich_citations(
-            citations, h, db, req.actor, req.release or None,
+            citations, h, db, req.actor, result.get("release") or req.release or None,
             None if mode in {"bare", "rag"} else result.get("space"),
         )
         model_inputs = [e for e in trace["events"] if e["step"] == "model_input"]
@@ -452,7 +496,7 @@ def post_ask(
             ref for event in model_inputs for ref in event.get("evidence_ids", [])
         ))
         project = req.workspace or result.get("space")
-        snapshot_seq = h._release(req.release or None)["seq"] if sent else 0
+        snapshot_seq = h._release(result.get("release") or req.release or None)["seq"] if sent else 0
         readable = _visible_refs(sent, h, req.actor, snapshot_seq)
         scoped = _visible_refs(sent, h, req.actor, snapshot_seq, project) if project else set()
         return {
@@ -468,6 +512,49 @@ def post_ask(
                 "outside_project": len(readable - scoped) if project else None,
             },
         }
+
+
+@app.post("/api/ask/stream")
+async def post_ask_stream(req: AskRequest, x_deepseek_key: str | None = Header(default=None)):
+    api_key = _validate_ask(req, x_deepseek_key)
+
+    async def updates():
+        loop = asyncio.get_running_loop()
+        packets: asyncio.Queue[tuple[str, str]] = asyncio.Queue()
+
+        def send(kind, **payload):
+            line = encode({"type": kind, **payload}) + "\n"
+            loop.call_soon_threadsafe(packets.put_nowait, (kind, line))
+
+        def progress(event):
+            # Publish stage markers while the run is active. The final response retains the full trace.
+            visible_keys = ("step", "elapsed_ms", "scope_retry", "path")
+            send("trace", event={key: event[key] for key in visible_keys if key in event})
+
+        def run():
+            try:
+                send("result", response=_run_ask(req, api_key, on_trace=progress))
+            except HTTPException as exc:
+                send("error", message=exc.detail)
+            except Exception:
+                logging.getLogger(__name__).exception("Streaming ask failed")
+                send("error", message="问答执行失败，请查看后端日志。")
+
+        task = asyncio.create_task(run_in_threadpool(run))
+        try:
+            while True:
+                kind, line = await packets.get()
+                yield line
+                if kind != "trace":
+                    break
+        finally:
+            # Allow a started run to persist its result if the browser disconnects.
+            await asyncio.shield(task)
+
+    return StreamingResponse(
+        updates(), media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
 
 
 @app.post("/api/feedback")
@@ -536,8 +623,10 @@ def get_tickets(actor: str = "dual"):
             ).fetchall()
             details = {}
             refs = [e["ref"] for e in ev_rows]
+            visible = _visible_refs(refs, h, actor, snapshot_seq, row["space"])
+            if row["kind"] != "outdated" and len(visible) != len(refs):
+                continue
             if row["kind"] == "outdated":
-                visible = _visible_refs(refs, h, actor, snapshot_seq, row["space"])
                 evidence = [
                     {"ref": entry["ref"], "title": h.doc_title(entry["doc"]), "body": entry["body"]}
                     for entry in ev_rows if entry["ref"] in visible
@@ -599,40 +688,32 @@ def post_publish(req: PublishTicketRequest):
 
 
 @app.get("/api/knowledge")
-def get_knowledge(actor: str = "dual", as_of: str = "2026-11-22T10:00:00+08:00", release: str | None = None):
+def get_knowledge(actor: str = "dual", as_of: str | None = None, release: str | None = None,
+                  workspace: str | None = None):
     with closing(_ensure_db()) as db:
         h = Harness(db)
         try:
             snap = dict(h._release(release or None))
-            at = instant(as_of)
+            at = instant(as_of or datetime.now(TZ).isoformat())
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        members = set(h.m["actors"].get(actor, {}).get("member", []))
-        if not members:
-            return {"release": snap, "items": []}
-        rows = db.execute(
-            """SELECT c.ref, c.doc, c.family, c.body, c.amount, c.starts, c.replaces,
+        scope, params = h._readable(actor, snap["seq"], workspace)
+        readable = db.execute(
+            """SELECT c.ref, c.doc, c.family, c.body, c.amount, c.starts, coalesce(w.replaces,c.replaces) AS replaces,
                       d.space, d.source_type, d.visibility, d.recorded_on, r.name as release_name,
                       w.starts as win_starts, w.ends as win_ends
                FROM chunks c
                JOIN docs d ON d.id = c.doc
                JOIN releases r ON r.seq = d.release_seq
                LEFT JOIN rule_windows w ON w.ref = c.ref
-               WHERE d.release_seq <= ?
-               ORDER BY d.space, c.family, c.id""",
-            (snap["seq"],),
+               """ + scope + " ORDER BY d.space, c.family, c.id",
+            params,
         ).fetchall()
-        readable = []
-        for row in rows:
-            if row["space"] not in members:
-                continue
-            if row["visibility"] == "restricted":
-                allowed = db.execute(
-                    "SELECT 1 FROM readers WHERE doc=? AND actor=?", (row["doc"], actor)
-                ).fetchone()
-                if not allowed:
-                    continue
-            readable.append(row)
+        readable_refs = {row["ref"] for row in readable}
+        retired = {row["ref"]: row["reason"] for row in db.execute(
+            "SELECT ref,reason FROM knowledge_retirements WHERE release_seq<=? AND effective_from<=? ORDER BY release_seq",
+            (snap["seq"], at),
+        ) if row["ref"] in readable_refs}
         superseded_refs = {
             row["replaces"] for row in readable if row["replaces"]
             and row["source_type"] in {"sop", "policy"}
@@ -642,7 +723,9 @@ def get_knowledge(actor: str = "dual", as_of: str = "2026-11-22T10:00:00+08:00",
         for row in readable:
             starts = row["win_starts"] or row["starts"]
             ends = row["win_ends"]
-            if row["source_type"] not in ("sop", "policy"):
+            if row["ref"] in retired:
+                state = "withdrawn" if retired[row["ref"]] == "withdraw" else "superseded"
+            elif row["source_type"] not in ("sop", "policy"):
                 state = "proposal"
             elif row["ref"] in superseded_refs:
                 state = "superseded"
@@ -655,6 +738,7 @@ def get_knowledge(actor: str = "dual", as_of: str = "2026-11-22T10:00:00+08:00",
             items.append(
                 {
                     **dict(row),
+                    "replaces": row["replaces"] if row["replaces"] in readable_refs else None,
                     "title": h.doc_title(row["doc"]),
                     "space_name": h.m["spaces"].get(row["space"], {}).get("name", row["space"]),
                     "state": state,
@@ -835,6 +919,9 @@ def post_review_approve(req: ApproveCandidateRequest):
                 replaces=req.replaces or None,
                 amount=req.amount,
                 unit=req.unit or None,
+                operation=req.operation,
+                conditions=req.conditions,
+                source_type=req.source_type,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc

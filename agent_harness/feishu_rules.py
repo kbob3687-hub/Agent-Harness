@@ -8,7 +8,7 @@ import os
 import sqlite3
 from time import time
 
-from .feishu import FeishuError, _batch_events, stage_review
+from .feishu import FeishuError, _batch_events, change_target, stage_review
 from .harness import AMOUNT, Harness, TOPICS, TZ, Trace, UNITS, instant, timestamp, tokens
 from .raw_ingest import PENDING
 from .review import approve, publish
@@ -24,7 +24,7 @@ _LATEST = """NOT EXISTS (
 )"""
 _GENERIC = "feishurule"
 _QUERY_FILLER = (
-    "青禾 云帆 今天 现在 当前 最新 请问 多少 能报 怎么 是否 可以 规则 "
+    "今天 现在 当前 最新 请问 多少 能报 怎么 是否 可以 规则 "
     "规定 怎么办 什么 标准 报销 补贴 每场 每人 每日"
 )
 
@@ -61,7 +61,7 @@ def _family(db, change):
 def stage_changes(h):
     rows = h.db.execute(
         "SELECT c.*,d.space,d.title,d.id AS document,b.to_revision " + _CHANGE_SOURCE
-        + """ WHERE c.kind IN ('added','modified') AND length(trim(c.after)) BETWEEN 1 AND 2000
+        + """ WHERE c.kind IN ('added','modified','deleted') AND length(trim(coalesce(c.after,c.before))) BETWEEN 1 AND 2000
               AND NOT EXISTS (SELECT 1 FROM feishu_rule_reviews r WHERE r.change_id=c.id)
               AND """ + _LATEST + " ORDER BY c.id"
     ).fetchall()
@@ -70,8 +70,11 @@ def stage_changes(h):
                       if row["space"] in info.get("owner", [])), None)
         if owner is None:
             continue
-        family = _family(h.db, row)
-        amounts = {int(amount) for amount in AMOUNT.findall(row["after"])}
+        target = change_target(h, owner, row)
+        if row["kind"] == "deleted" and target is None:
+            continue
+        family = target["family"] if target else _family(h.db, row)
+        amounts = {int(amount) for amount in AMOUNT.findall(row["after"] or "")}
         amount = next(iter(amounts)) if family in UNITS and len(amounts) == 1 else None
         with h.db:
             linked = h.db.execute(
@@ -90,8 +93,8 @@ def stage_changes(h):
 
 def _drafts(db, project, filter_sql="", args=()):
     return db.execute(
-        """SELECT r.*,c.before,c.after,c.batch,c.block_id,b.document,d.title,d.url,d.space,
-                  b.to_revision,a.revision,a.state,a.quote
+        """SELECT r.*,c.before,c.after,c.kind,c.batch,c.block_id,b.document,d.title,d.url,d.space,
+                  b.to_revision,a.revision,a.state,a.quote,json_extract(a.extraction,'$.target_ref') AS target_ref
            """ + _CHANGE_SOURCE
         + """ JOIN feishu_rule_reviews r ON r.change_id=c.id
               JOIN raw_candidates a ON a.id=r.candidate
@@ -139,14 +142,15 @@ def match_published_rule(h, actor, project, snapshot_seq, at, question):
                   AND nd.release_seq<=? AND nw.starts<=? AND (nw.ends IS NULL OR nw.ends>?))""",
         (*parameters, project, at, at, snapshot_seq, at, at),
     ).fetchall()
-    return _best_match(question, rows, "body")
+    name = h.m["spaces"][project]["name"]
+    return _best_match(question.replace(name, " "), rows, "body")
 
 
 def pending_rules(db, project, family, question, shared_documents):
     if not shared_documents:
         return []
     documents = tuple(sorted(shared_documents))
-    scope = " AND d.id IN (" + ",".join("?" for _ in documents) + ")"
+    scope = " AND c.kind!='deleted' AND d.id IN (" + ",".join("?" for _ in documents) + ")"
     if family:
         rows = _drafts(db, project, scope + " AND r.family=?", (*documents, family))
         if family in TOPICS:
@@ -200,18 +204,24 @@ def _owner_open_ids():
 
 
 def _can_publish(row):
+    if row["kind"] == "deleted":
+        return bool(row["target_ref"])
     return (row["quote"].strip() == row["after"].strip() and not PENDING.search(row["after"])
             and (row["family"] not in UNITS or row["amount"] is not None))
 
 
 def approval_card(row, published=False):
+    title = "已撤回" if published and row["kind"] == "deleted" else "已生效" if published else "规则待核准"
     text = [{"tag": "div", "text": {"tag": "plain_text", "content":
-            "变更前\n" + (row["before"] or "新增条款") + "\n\n变更后\n" + row["after"]}}]
+            "变更前\n" + (row["before"] or "新增条款") + "\n\n变更后\n" + (row["after"] or "原文段落已删除")}}]
+    if row["target_ref"]:
+        text.append({"tag": "div", "text": {"tag": "plain_text", "content":
+                     ("撤回 " if row["kind"] == "deleted" else "替代 ") + row["target_ref"]}})
     actions = [{"tag": "button", "text": {"tag": "plain_text", "content": "打开飞书原文"},
                 "url": row["url"]}]
     if not published and row["state"] == "pending" and _can_publish(row):
         actions.insert(0, {"tag": "button", "type": "primary",
-                          "text": {"tag": "plain_text", "content": "立即核准生效"},
+                          "text": {"tag": "plain_text", "content": "核准撤回" if row["kind"] == "deleted" else "立即核准生效"},
                           "value": {"action": "approve_feishu_rule", "candidate": row["candidate"],
                                     "revision": row["revision"]}})
     elif not published:
@@ -220,7 +230,7 @@ def approval_card(row, published=False):
     return {
         "config": {"wide_screen_mode": True, "update_multi": True},
         "header": {"template": "green" if published else "orange", "title": {
-            "tag": "plain_text", "content": ("已生效" if published else "规则待核准") + " · " + row["title"]}},
+            "tag": "plain_text", "content": title + " · " + row["title"]}},
         "elements": [*text, {"tag": "action", "actions": actions}],
     }
 
@@ -295,11 +305,12 @@ def approve_from_card(db, open_id, value):
             approved = approve(
                 h, Trace(actor, "review_approve", request), actor, candidate, row["family"],
                 instant(datetime.now(TZ).isoformat()), rule_text=row["after"],
-                amount=row["amount"], unit=row["unit"],
+                amount=row["amount"], unit=row["unit"], replaces=row["target_ref"],
+                operation="withdraw" if row["kind"] == "deleted" else "replace" if row["target_ref"] else "parallel",
             )
             publish(h, Trace(actor, "review_publish", request), actor, candidate,
                     approved["result"]["revision"])
-        response = reply("规则已发布，即刻生效。", "success")
+        response = reply("条款已撤回。" if row["kind"] == "deleted" else "规则已发布，即刻生效。", "success")
         response["card"] = {"type": "raw", "data": approval_card(row, published=True)}
         return response
     except ValueError as exc:

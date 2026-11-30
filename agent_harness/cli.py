@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import sqlite3
 
-from .harness import PACK, ROOT, Harness, encode, execute
+from .harness import ROOT, Harness, encode, execute
 from .feishu import FeishuClient, bind, change_for_review, classify_baseline, is_history_question, stage_review
 from .embeddings import BgeEmbedder
 from .grounded_model import GroundedChatModel
@@ -41,7 +41,10 @@ def main():
     review_approve.add_argument("--effective-from", required=True)
     review_approve.add_argument("--rule-text")
     review_approve.add_argument("--project")
-    review_approve.add_argument("--replaces")
+    review_approve.add_argument("--replaces", help="替代或撤回的指定条款")
+    review_approve.add_argument("--operation", choices=("parallel", "replace", "withdraw"))
+    review_approve.add_argument("--conditions", type=json.loads, help="规范适用条件的 JSON 对象")
+    review_approve.add_argument("--source-type", choices=("sop", "policy", "minutes", "chat", "case"), default="sop")
     review_approve.add_argument("--amount", type=int)
     review_approve.add_argument("--unit")
     review_publish = sub.add_parser("review-publish", help="Owner 发布指定审核版本")
@@ -80,7 +83,7 @@ def main():
     ask.add_argument("--release", help="默认最新已发布快照")
     ask.add_argument("--continue-from", help="上一轮同用户问答的运行编号")
     ask.add_argument(
-        "--mode", choices=("auto", "template", "bare", "rag", "harness", "hybrid", "scoped_bm25", "tool_agent"), default="auto",
+        "--mode", choices=("auto", "template", "subsidy_demo", "bare", "rag", "harness", "hybrid", "scoped_bm25", "tool_agent"), default="auto",
         help="auto 先混搜再按需调用工具，template 提供离线演示",
     )
     ask.add_argument("question")
@@ -98,7 +101,8 @@ def main():
     database = args.pop("db")
     command = args.pop("command")
     if command == "ingest-raw":
-        manifest = json.loads((PACK / "config/manifest.json").read_text("utf-8"))
+        with closing(sqlite3.connect(":memory:")) as config_db:
+            manifest = Harness(config_db).m
         projects = {key: value["name"] for key, value in manifest["spaces"].items()}
         key = getpass("DeepSeek API key: ") if args.pop("prompt_key") else None
         with closing(ExtractionModel.connect(key)) as model:
@@ -160,7 +164,7 @@ def main():
         offline_history = (
             command == "ask" and args["mode"] not in ("bare", "rag") and is_history_question(args["question"])
         )
-        if command == "ask" and args["mode"] != "template" and not offline_history:
+        if command == "ask" and args["mode"] not in ("template", "subsidy_demo") and not offline_history:
             hybrid_mode = args["mode"] in ("harness", "hybrid")
             if args["mode"] in ("auto", "tool_agent"):
                 adapter = ToolCallingChatModel
@@ -170,8 +174,6 @@ def main():
                 adapter = ChatModel
             with closing(adapter.connect()) as model:
                 h.model = model
-                if hybrid_mode:
-                    args["mode"] = "hybrid"
                 if hybrid_mode or args["mode"] == "auto":
                     h.embedder = BgeEmbedder()
                 trace = execute(db, h, command, **args)

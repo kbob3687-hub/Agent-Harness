@@ -25,8 +25,9 @@ def feedback_action(db, open_id, value, fields, chat_id):
 
     message_id = value.get("message_id")
     row = db.execute(
-        """SELECT m.chat_id,m.question FROM feishu_bot_messages m
+        """SELECT m.chat_id,coalesce(t.effective_question,m.question) AS question FROM feishu_bot_messages m
            JOIN feishu_answer_context a ON a.message_id=m.message_id
+           LEFT JOIN feishu_message_turns t ON t.message_id=m.message_id
            WHERE m.message_id=?""",
         (message_id,),
     ).fetchone()
@@ -115,6 +116,13 @@ def verify_evidence(h, row):
         for value in os.environ.get("FEISHU_GROUP_SHARED_DOCS", "").split(",")
         if value.strip().startswith("docx:")
     }
+    from .feishu_bot import group_actor
+    from .feishu_group_sources import discover, source_settings
+
+    folder, documents = source_settings()
+    if folder or documents:
+        members = h.m["actors"].get(group_actor(), {}).get("member", ())
+        shared = {doc for doc, _ in discover(h, folder, document_urls=documents, workspaces=members)}
     matching = [
         item
         for item in h.db.execute(
@@ -194,10 +202,13 @@ def verify_evidence(h, row):
 
 
 def process_feedback(h):
+    from .feishu_bot import group_actor
+
     rows = h.db.execute(
-        """SELECT f.*,m.question,a.ref,c.family,c.amount,c.body,d.space
+        """SELECT f.*,coalesce(t.effective_question,m.question) AS question,a.ref,c.family,c.amount,c.body,d.space
            FROM feishu_feedback f JOIN feishu_answer_context a ON a.message_id=f.message_id
            JOIN feishu_bot_messages m ON m.message_id=f.message_id
+           LEFT JOIN feishu_message_turns t ON t.message_id=m.message_id
            JOIN chunks c ON c.ref=a.ref JOIN docs d ON d.id=c.doc
            WHERE f.candidate IS NULL AND f.decision IS NULL ORDER BY f.id"""
     ).fetchall()
@@ -234,9 +245,10 @@ def process_feedback(h):
             "suggested_unit": UNITS.get(row["family"]),
         }
         with h.db:
-            trace = Trace("q_reader", "feishu_feedback", {"message": row["message_id"]})
+            actor = group_actor()
+            trace = Trace(actor, "feishu_feedback", {"message": row["message_id"]})
             result = _import_claims(
-                h, trace, "q_reader", row["space"], source, note, digest, [claim]
+                h, trace, actor, row["space"], source, note, digest, [claim]
             )
             h.db.execute(
                 "UPDATE feishu_feedback SET candidate=?,verification=? WHERE id=?",
@@ -297,10 +309,13 @@ def decide(h, actor, candidate, revision, decision):
 
 
 def replay_published_feedback(h, candidate, release, ref, approved):
+    from .feishu_bot import group_actor
+
     row = h.db.execute(
-        """SELECT f.id,m.question,a.ref AS previous FROM feishu_feedback f
+        """SELECT f.id,coalesce(t.effective_question,m.question) AS question,a.ref AS previous FROM feishu_feedback f
            JOIN feishu_answer_context a ON a.message_id=f.message_id
-           JOIN feishu_bot_messages m ON m.message_id=a.message_id WHERE f.candidate=?""",
+           JOIN feishu_bot_messages m ON m.message_id=a.message_id
+           LEFT JOIN feishu_message_turns t ON t.message_id=m.message_id WHERE f.candidate=?""",
         (candidate,),
     ).fetchone()
     if row is None:
@@ -308,12 +323,12 @@ def replay_published_feedback(h, candidate, release, ref, approved):
     if approved["replaces"] != row["previous"]:
         raise ValueError("待更新的旧口径已发生变化，请重新发起反馈。")
     run = h.ask(
-        "q_reader",
+        group_actor(),
         approved["project"],
-        row["question"],
+        ref,
         approved["effective_from"],
         release=release,
-        mode="template",
+        mode="publication_check",
     )
     result = run["result"]
     if (
@@ -329,6 +344,8 @@ def replay_published_feedback(h, candidate, release, ref, approved):
         "question": row["question"],
         "answer": result["answer"],
         "run_id": run["run_id"],
+        "ref": ref,
+        "group_status": "unverified",
     }
     h.db.execute(
         "UPDATE feishu_feedback SET decision='published',regression=? WHERE id=?",
@@ -341,16 +358,29 @@ def notify_decisions(h, client):
     from .feishu_bot import group_answer
 
     for row in h.db.execute(
-        """SELECT f.*,m.question,a.ref,c.space FROM feishu_feedback f
+        """SELECT f.*,coalesce(t.effective_question,m.question) AS question,a.ref,c.space FROM feishu_feedback f
            JOIN feishu_answer_context a ON a.message_id=f.message_id
            JOIN feishu_bot_messages m ON m.message_id=a.message_id
+           LEFT JOIN feishu_message_turns t ON t.message_id=m.message_id
            JOIN raw_candidates c ON c.id=f.candidate
            WHERE f.decision IS NOT NULL AND f.notified_at IS NULL AND f.notify_after<=?""",
         (time(),),
     ).fetchall():
         if row["decision"] == "published":
-            detail = json.loads(row["regression"])["answer"]
-            message = "负责人已核准更新，原问题已复验。\n" + detail
+            regression = json.loads(row["regression"])
+            verified = regression.get("group_status") == "verified"
+            detail = regression["answer"]
+            if not verified and (h.model is not None or os.getenv("FEISHU_GROUP_API_KEY") or os.getenv("DEEPSEEK_API_KEY")):
+                replay = group_answer(h, row["question"])
+                verified = (replay.get("feedback") or {}).get("ref") == regression.get("ref")
+                if verified:
+                    detail = replay["answer"]
+                    regression.update(group_status="verified", answer=detail)
+                    with h.db:
+                        h.db.execute("UPDATE feishu_feedback SET regression=? WHERE id=?",
+                                     (json.dumps(regression, ensure_ascii=False), row["id"]))
+            message = ("负责人已核准更新，原问题已通过群答复验。\n" if verified else
+                       "负责人已核准更新，群答复验尚未确认。\n") + detail
         else:
             current = group_answer(h, row["question"])["answer"]
             message = "负责人已驳回这次变更。\n经核实，当前口径：" + current

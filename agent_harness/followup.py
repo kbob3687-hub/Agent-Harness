@@ -29,7 +29,7 @@ class Followup:
     same_time: bool
 
 
-def recognize(question, project_names, previous_family, requested_at, topic_terms=()):
+def recognize(question, project_names, previous_family, requested_at, topic_terms=(), *, subsidy_demo=False):
     text = normalize("NFKC", question)
     dates = list(DATE.finditer(text))
     relatives = RELATIVE.findall(text)
@@ -49,13 +49,13 @@ def recognize(question, project_names, previous_family, requested_at, topic_term
     remainder = RELATIVE.sub("", remainder)
     for term in sorted((*project_names, *topic_terms), key=len, reverse=True):
         remainder = remainder.replace(term, "")
-    if previous_family == "kit":
+    if subsidy_demo and previous_family == "kit":
         remainder = (
             remainder.replace("普通场次", "")
             .replace("加急场次", "")
             .replace("场次", "")
         )
-    elif previous_family == "meal":
+    elif subsidy_demo and previous_family == "meal":
         remainder = remainder.replace("正式驻场员工", "").replace("志愿者", "")
     if not re.search(r"\w", text) or FILLERS.sub("", remainder):
         return None

@@ -19,6 +19,14 @@ CREATE TABLE IF NOT EXISTS rule_windows(
   ref TEXT PRIMARY KEY REFERENCES chunks(ref), starts TEXT NOT NULL,
   ends TEXT, replaces TEXT
 );
+CREATE TABLE IF NOT EXISTS clause_conditions(
+  ref TEXT PRIMARY KEY REFERENCES chunks(ref), conditions TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS knowledge_retirements(
+  ref TEXT NOT NULL REFERENCES chunks(ref), release_seq INTEGER NOT NULL REFERENCES releases,
+  effective_from TEXT NOT NULL, reason TEXT NOT NULL, successor TEXT REFERENCES chunks(ref),
+  PRIMARY KEY(ref, release_seq)
+);
 CREATE TABLE IF NOT EXISTS tickets(
   id INTEGER PRIMARY KEY, space TEXT NOT NULL, family TEXT NOT NULL, proposal TEXT NOT NULL,
   owner TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open', release_name TEXT,
@@ -62,6 +70,11 @@ CREATE TABLE IF NOT EXISTS feishu_indexed_sources(
   document TEXT PRIMARY KEY REFERENCES feishu_documents, indexed_doc TEXT NOT NULL UNIQUE REFERENCES docs,
   revision INTEGER NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS feishu_source_versions(
+  document TEXT NOT NULL REFERENCES feishu_documents, indexed_doc TEXT PRIMARY KEY REFERENCES docs,
+  revision INTEGER NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL
+);
+INSERT OR IGNORE INTO feishu_source_versions SELECT * FROM feishu_indexed_sources;
 CREATE TABLE IF NOT EXISTS feishu_batches(
   id INTEGER PRIMARY KEY, document TEXT NOT NULL REFERENCES feishu_documents,
   from_revision INTEGER NOT NULL, to_revision INTEGER NOT NULL,
@@ -93,6 +106,12 @@ CREATE TABLE IF NOT EXISTS feishu_bot_messages(
   status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
   ready_at REAL NOT NULL, last_error TEXT
 );
+CREATE TABLE IF NOT EXISTS feishu_message_turns(
+  message_id TEXT PRIMARY KEY REFERENCES feishu_bot_messages,
+  sender_id TEXT NOT NULL, topic_id TEXT, parent_id TEXT, received_at REAL NOT NULL,
+  reply_id TEXT, effective_question TEXT, clarification TEXT
+);
+CREATE INDEX IF NOT EXISTS feishu_turn_sender ON feishu_message_turns(sender_id,received_at);
 CREATE TABLE IF NOT EXISTS feishu_rule_reviews(
   change_id INTEGER PRIMARY KEY REFERENCES feishu_changes,
   candidate INTEGER NOT NULL UNIQUE REFERENCES raw_candidates,
