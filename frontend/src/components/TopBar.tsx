@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { CalendarDays, ChevronDown, Folder, Layers3, Settings2 } from 'lucide-react'
+import { CalendarDays, ChartNoAxesColumnIncreasing, ChevronDown, Folder, Layers3, Settings2 } from 'lucide-react'
 import type { MetaResponse } from '../types'
 import { getSessionApiKey, setSessionApiKey } from '../api'
 import { Dialog } from './WorkbenchUi'
@@ -29,6 +29,7 @@ const tabs = [
   { id: 'qa', label: '问答' },
   { id: 'timeline', label: '项目规则' },
   { id: 'governance', label: '审核发布' },
+  { id: 'eval', label: '评测看板' },
 ] as const
 
 const demoDates = [
@@ -55,12 +56,11 @@ export function TopBar({
         </button>
         <nav aria-label="主导航" className="workbench-nav">
           {tabs.map(({ id, label }) => <button key={id} aria-current={activeTab === id ? 'page' : undefined}
-            onClick={() => onTabChange(id)}>{label}
+            onClick={() => onTabChange(id)}>{id === 'eval' && <ChartNoAxesColumnIncreasing size={15} aria-hidden />}{label}
             {id === 'governance' && ownerFeedbackCount > 0 && <span className="badge warning nav-feedback-count">
               <span className="sr-only">答案过时待核实 </span>{ownerFeedbackCount}
             </span>}
           </button>)}
-          {activeTab === 'eval' && <button aria-current="page">测评对照</button>}
         </nav>
         <div className="header-actions">
           <label className="project-select">
@@ -125,7 +125,6 @@ export function TopBar({
                 onAsOfChange(item.time); onReleaseChange(item.snapshot); setDialog(null)
               }}>{item.label}</button>)}
             </div>
-            <button className="text-link" onClick={() => { onTabChange('eval'); setDialog(null) }}>打开测评对照</button>
           </details>
         </div>
       </Dialog>}

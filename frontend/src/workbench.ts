@@ -4,9 +4,11 @@ export const families: Record<string, string> = {
 }
 
 export const modeNames: Record<string, string> = {
-  template: '离线模板', auto: '自动路由', tool_agent: '多步追证',
+  template: '补贴离线演示', auto: '自动路由', tool_agent: '多步追证',
   hybrid: '混合检索', scoped_bm25: '限域 BM25', rag: '普通 RAG', bare: '裸模型',
 }
+
+export const blindModes = ['bare', 'rag', 'scoped_bm25', 'hybrid'] as const
 
 export const errorMessage = (error: unknown) => error instanceof Error ? error.message : '操作失败'
 export const timestamp = (value?: string | null) => value ? value.replace('T', ' ') : '—'

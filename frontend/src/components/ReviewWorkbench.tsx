@@ -94,7 +94,12 @@ function ReviewForm({ candidate, actor, canApprove, onDone }: {
   const [unit, setUnit] = useState(a?.unit ?? candidate.extraction.suggested_unit ?? '')
   const [body, setBody] = useState(a?.body ?? candidate.extraction.suggested_rule ??
     (candidate.extraction.signal === 'signed_candidate' ? candidate.quote : ''))
-  const [replacement, setReplacement] = useState(a?.replaces ?? '')
+  const [replacement, setReplacement] = useState(a?.replaces ?? candidate.extraction.target_ref ?? '')
+  const [operation, setOperation] = useState<'parallel' | 'replace' | 'withdraw'>(a?.operation ??
+    (candidate.extraction.signal === 'withdrawal' ? 'withdraw' :
+      a?.replaces || candidate.extraction.target_ref ? 'replace' : 'parallel'))
+  const [sourceType, setSourceType] = useState(a?.source_type ?? 'sop')
+  const [conditions, setConditions] = useState(a?.conditions ? JSON.stringify(a.conditions) : '')
   const [options, setOptions] = useState<Array<{ ref: string; body: string }>>([])
   const [optionError, setOptionError] = useState('')
   const [error, setError] = useState('')
@@ -103,7 +108,7 @@ function ReviewForm({ candidate, actor, canApprove, onDone }: {
   useEffect(() => {
     let live = true
     if (time && family && canApprove) {
-      void api.getKnowledge(actor, chinaTime(time), null).then(({ items }) => {
+      void api.getKnowledge(actor, chinaTime(time), null, candidate.space).then(({ items }) => {
         if (live) {
           setOptionError('')
           setOptions(items.filter((i) => i.space === candidate.space && i.family === family && i.state === 'active'))
@@ -121,7 +126,9 @@ function ReviewForm({ candidate, actor, canApprove, onDone }: {
     try {
       const { result } = await api.approveCandidate({ actor, candidate: candidate.id, family, effective_from: chinaTime(time),
         amount: amount ? Number(amount) : null, unit: unit || undefined, rule_text: body.trim(),
-        replaces: replacement || undefined })
+        replaces: operation === "parallel" ? undefined : replacement,
+        operation, source_type: operation === "parallel" ? sourceType : "sop",
+        conditions: operation !== "withdraw" && conditions.trim() ? JSON.parse(conditions) : undefined })
       ensureStatus(result, 'approved')
       await onDone()
     } catch (err) { setError(errorMessage(err)) }
@@ -145,20 +152,35 @@ function ReviewForm({ candidate, actor, canApprove, onDone }: {
       </div>
       {customFamily && <label>自定义事项编码<input value={family} pattern="[a-z]+" required placeholder="使用小写英文字母"
         onChange={(e) => { setFamily(e.target.value); setReplacement(''); setOptions([]) }} /></label>}
+      <label>知识变更<select value={operation} onChange={(event) =>
+        setOperation(event.target.value as typeof operation)}>
+        <option value="parallel">并行新增</option>
+        <option value="replace">替代指定条款</option>
+        <option value="withdraw">撤回指定条款</option>
+      </select></label>
+      {operation === 'parallel' && <label>来源类型<select value={sourceType} onChange={(event) =>
+        setSourceType(event.target.value as typeof sourceType)}>
+        <option value="sop">正式规则</option><option value="policy">正式政策</option>
+        <option value="minutes">会议纪要</option><option value="chat">群聊记录</option>
+        <option value="case">历史案例</option>
+      </select></label>}
+      {operation !== 'withdraw' && <>
       <div className="two-fields">
         <label>金额（元）<input type="number" min="0" step="1" value={amount} required={Boolean(unit)}
           onChange={(e) => setAmount(e.target.value)} /></label>
         <label>单位<input value={unit} maxLength={16} required={Boolean(amount)} placeholder="例如 场"
           onChange={(e) => setUnit(e.target.value)} /></label>
       </div>
-      <label>正式条款<textarea value={body} maxLength={2000} rows={4} required
+      <label>核准正文<textarea value={body} maxLength={2000} rows={4} required={sourceType === "sop" || sourceType === "policy" || operation === "replace"}
         onChange={(e) => setBody(e.target.value)} /></label>
-      <label>替代条款<select value={replacement} onChange={(e) => setReplacement(e.target.value)}>
-        <option value="">由后端核对有效旧规则</option>
+      <label>适用条件（JSON，可选）<input value={conditions} onChange={(event) => setConditions(event.target.value)} /></label>
+      </>}
+      {operation !== 'parallel' && <label>目标条款<select required value={replacement} onChange={(e) => setReplacement(e.target.value)}>
+        <option value="">选择一条有效规则</option>
         {replacement && !options.some((opt) => opt.ref === replacement) &&
           <option value={replacement}>{replacement}</option>}
         {options.map((opt) => <option key={opt.ref} value={opt.ref}>{opt.ref} · {opt.body.slice(0, 46)}</option>)}
-      </select></label>
+      </select></label>}
       {optionError && <p className="muted">旧规则列表加载失败：{optionError}</p>}
       {candidate.state !== 'published' && <div className="actions"><button className="button primary">
         {busy ? '正在审核' : '核准条款'}</button></div>}
@@ -384,7 +406,7 @@ export function ReviewWorkbench({ actor, workspace, meta, mode, tickets, ticketE
             </div>
             {(item.state === 'approved' || item.state === 'published') && <div className="notice info split">
               <span>{item.state === 'published' ? item.published_ref + ' · ' : '审核版本 ' + item.revision + ' · '}
-                {item.approval?.replaces ? '替代 ' + item.approval.replaces : '新增规则'}</span>
+                {item.approval?.replaces ? (item.approval.operation === 'withdraw' ? '撤回 ' : '替代 ') + item.approval.replaces : '并行新增'}</span>
               {item.state === 'approved' ? <button className="button primary" disabled={!canApprove || busy}
                 onClick={() => setPublishConfirm(true)}>发布新快照</button>
                 : <button className="button outline" onClick={() => setCompare(true)}>复验发布结果</button>}

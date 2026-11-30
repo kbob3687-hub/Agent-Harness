@@ -184,7 +184,7 @@ export interface KnowledgeItem {
   visibility: string;
   recorded_on: string;
   release_name: string;
-  state: 'active' | 'superseded' | 'upcoming' | 'expired' | 'proposal';
+  state: 'active' | 'superseded' | 'upcoming' | 'expired' | 'proposal' | 'withdrawn';
 }
 
 export interface RawSample {
@@ -228,6 +228,7 @@ export interface RawCandidate {
     verification?: { status: string; text: string };
     suggested_rule?: string;
     suggested_family?: string;
+    target_ref?: string;
     suggested_amount?: number | null;
     suggested_unit?: string;
   };
@@ -242,6 +243,9 @@ export interface RawCandidate {
     amount?: number | null;
     unit?: string | null;
     replaces?: string | null;
+    operation?: "parallel" | "replace" | "withdraw";
+    conditions?: Record<string, string>;
+    source_type?: "sop" | "policy" | "minutes" | "chat" | "case";
   } | null;
   approved_by: string | null;
   published_ref: string | null;

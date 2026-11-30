@@ -9,12 +9,13 @@ import type { MetaResponse, TicketItem } from './types'
 
 function initialGovernanceLink() {
   const query = new URLSearchParams(window.location.search)
-  if (query.get('tab') !== 'governance' || query.get('workspace') !== 'qinghe') return null
+  const workspace = query.get('workspace')
+  if (query.get('tab') !== 'governance' || !workspace) return null
   const positiveId = (name: string) => {
     const id = Number(query.get(name))
     return Number.isSafeInteger(id) && id > 0 ? id : undefined
   }
-  return { workspace: 'qinghe', change: positiveId('change'), candidate: positiveId('candidate') }
+  return { workspace, change: positiveId('change'), candidate: positiveId('candidate') }
 }
 
 function App() {
@@ -22,11 +23,17 @@ function App() {
   const [meta, setMeta] = useState<MetaResponse | null>(null)
   const [error, setError] = useState('')
   const [tab, setTab] = useState<ActiveTab>(governanceLink ? 'governance' : 'qa')
-  const [actor, setActor] = useState('dual')
-  const [workspace, setWorkspace] = useState('qinghe')
-  const [asOf, setAsOf] = useState('2026-11-22T10:00:00+08:00')
+  const [selectedActor, setActor] = useState('dual')
+  const actor = meta && !meta.actors[selectedActor] ? (Object.keys(meta.actors)[0] ?? '') : selectedActor
+  const [selectedWorkspace, setWorkspace] = useState(governanceLink?.workspace ?? '')
+  const member = meta?.actors[actor]?.member ?? []
+  const workspace = member.includes(selectedWorkspace) ? selectedWorkspace : (member.find((space) => space !== 'team') ?? '')
+  const [openedAt] = useState(() => new Date().toISOString())
+  const [selectedAsOf, setAsOf] = useState<string>()
+  const asOf = selectedAsOf ?? (meta?.has_api_key ? openedAt : '2026-11-22T10:00:00+08:00')
   const [release, setRelease] = useState('')
-  const [mode, setMode] = useState('template')
+  const [selectedMode, setMode] = useState<string>()
+  const mode = selectedMode ?? (meta?.has_api_key ? 'auto' : 'template')
   const [ticketState, setTicketState] = useState<{ actor: string; items: TicketItem[]; error?: string }>()
   const [ticketVersion, setTicketVersion] = useState(0)
   const tickets = ticketState?.actor === actor ? ticketState.items : []
@@ -82,9 +89,15 @@ function App() {
     if (context.mode) setMode(context.mode)
   }
 
+  const navigate = (next: ActiveTab) => {
+    if (next === tab) return
+    setTab(next)
+    window.scrollTo(0, 0)
+  }
+
   return (
     <div className="app-shell">
-      <TopBar meta={meta} activeTab={tab} onTabChange={setTab}
+      <TopBar meta={meta} activeTab={tab} onTabChange={navigate}
         ownerFeedbackCount={ownerFeedbackCount}
         actor={actor} onActorChange={setActor} workspace={workspace} onWorkspaceChange={setWorkspace}
         asOf={asOf} onAsOfChange={setAsOf} release={release} onReleaseChange={setRelease}
@@ -96,7 +109,7 @@ function App() {
         <div hidden={tab !== 'qa'}>
           <QaWorkbench meta={meta} actor={actor} workspace={workspace} asOf={asOf} release={release} mode={mode}
             onFeedback={refreshTickets} onSyncContext={syncContext}
-            onGoToGovernance={(space) => { setWorkspace(space); setTab('governance') }} />
+            onGoToGovernance={(space) => { setWorkspace(space); navigate('governance') }} />
         </div>
         {meta && tab === 'governance' && <ReviewWorkbench key={actor + workspace}
           meta={meta} actor={actor} workspace={workspace} mode={mode} tickets={workspaceTickets}

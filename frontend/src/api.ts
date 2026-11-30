@@ -8,7 +8,23 @@ import type {
   RawCandidate,
   RawSample,
   TicketItem,
+  TraceEvent,
 } from './types';
+
+interface AskPayload {
+  actor: string;
+  workspace: string | null;
+  question: string;
+  as_of: string;
+  release: string | null;
+  mode: string;
+  continue_from: string | null;
+}
+
+type AskUpdate =
+  | { type: 'trace'; event: TraceEvent }
+  | { type: 'result'; response: AskResponse }
+  | { type: 'error'; message: string };
 
 let sessionApiKey = '';
 
@@ -20,7 +36,7 @@ export function getSessionApiKey(): string {
   return sessionApiKey;
 }
 
-async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
+async function fetchApi(url: string, options: RequestInit = {}) {
   const headers = new Headers(options.headers || {});
   if (!headers.has('Content-Type') && options.body) {
     headers.set('Content-Type', 'application/json');
@@ -29,12 +45,44 @@ async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
     headers.set('X-DeepSeek-Key', sessionApiKey);
   }
   const resp = await fetch(url, { ...options, headers });
-  const data = await resp.json().catch(() => null);
   if (!resp.ok) {
+    const data = await resp.json().catch(() => null);
     throw new Error(typeof data?.detail === 'string' ? data.detail : `请求失败 (${resp.status})`);
   }
+  return resp;
+}
+
+async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
+  const resp = await fetchApi(url, options);
+  const data = await resp.json().catch(() => null);
   if (!data) throw new Error('后端未返回 JSON，请检查本地服务。');
   return data as T;
+}
+
+async function askStream(payload: AskPayload, onTrace: (event: TraceEvent) => void): Promise<AskResponse> {
+  const resp = await fetchApi('/api/ask/stream', { method: 'POST', body: JSON.stringify(payload) });
+  if (!resp.body || !resp.headers.get('Content-Type')?.includes('application/x-ndjson')) {
+    throw new Error('后端未返回执行轨迹，请检查本地服务。');
+  }
+  const reader = resp.body.pipeThrough(new TextDecoderStream()).getReader();
+  let remaining = '';
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const lines = (remaining + value).split('\n');
+      remaining = lines.pop() ?? '';
+      for (const line of lines) {
+        const update = JSON.parse(line) as AskUpdate;
+        if (update.type === 'result') return update.response;
+        if (update.type === 'error') throw new Error(update.message);
+        onTrace(update.event);
+      }
+    }
+    throw new Error('问答连接在返回结果前中断。');
+  } finally {
+    reader.releaseLock();
+  }
 }
 
 export const api = {
@@ -55,19 +103,13 @@ export const api = {
       method: 'POST', body: JSON.stringify({ actor, workspace }),
     }),
 
-  ask: (payload: {
-    actor: string;
-    workspace: string | null;
-    question: string;
-    as_of: string;
-    release: string | null;
-    mode: string;
-    continue_from: string | null;
-  }) =>
+  ask: (payload: AskPayload) =>
     request<AskResponse>('/api/ask', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  askStream,
 
   feedback: (payload: { actor: string; run_id: string; proposal?: string; kind?: 'outdated' }) =>
     request<{ run_id: string; result: Record<string, unknown> }>('/api/feedback', {
@@ -90,9 +132,10 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  getKnowledge: (actor: string, as_of: string, release: string | null) => {
+  getKnowledge: (actor: string, as_of: string, release: string | null, workspace?: string) => {
     const params = new URLSearchParams({ actor, as_of });
     if (release) params.set('release', release);
+    if (workspace) params.set('workspace', workspace);
     return request<{ release: { seq: number; name: string }; as_of: string; items: KnowledgeItem[] }>(
       `/api/knowledge?${params.toString()}`
     );
@@ -128,6 +171,9 @@ export const api = {
     rule_text?: string;
     project?: string;
     replaces?: string;
+    operation?: "parallel" | "replace" | "withdraw";
+    conditions?: Record<string, string>;
+    source_type?: "sop" | "policy" | "minutes" | "chat" | "case";
     amount?: number | null;
     unit?: string;
   }) =>
