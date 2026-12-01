@@ -40,6 +40,8 @@ effective_text 是 quote 中明确指向执行起始或拟执行时间的一段�
 
 
 class ExtractionModel(ChatModel):
+    prompt = PROMPT
+
     def extract(self, text, projects):
         started = perf_counter()
         evidence = {"allowed_projects": projects, "source_text": text}
@@ -47,7 +49,7 @@ class ExtractionModel(ChatModel):
         try:
             response = self.client.chat.completions.create(
                 messages=[
-                    {"role": "system", "content": PROMPT},
+                    {"role": "system", "content": self.prompt},
                     {
                         "role": "user",
                         "content": json.dumps(evidence, ensure_ascii=False),

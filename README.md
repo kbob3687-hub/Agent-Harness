@@ -117,6 +117,12 @@ python -m agent_harness feishu-listen
 
 团队部署可通过 `AGENT_HARNESS_PROJECT_CONFIG` 配置项目、角色和成员范围；Web 请求可用 `AGENT_HARNESS_ACTOR_TOKENS` 绑定已验证身份。群资料可使用 `FEISHU_GROUP_SOURCE_DOCS` 逐篇配置，也可使用 `FEISHU_GROUP_SOURCE_FOLDER` 指定文件夹。群检索只使用机器人当前可读、且在该群授权范围内的资料。详细配置见[回归与部署说明](evaluation/architecture-regression.md)。
 
+#### 从群聊结论发起规则确认
+
+在规则结论所在的群或话题发送「@机器人 沉淀上述结论」。先设置 `FEISHU_GROUP_CAPTURE_PROJECT` 为该群允许沉淀的项目，`FEISHU_GROUP_ACTOR` 须是该项目成员。用 `FEISHU_ACTOR_OPEN_IDS` 映射项目 Owner，设置 `FEISHU_WORKBENCH_URL` 可从通知卡片打开对应候选。
+
+机器人通过[飞书会话历史接口](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/im-v1/message/list)读取该话题或群最近的文本发言，需要机器人在群内并具备读取历史消息的权限。普通群聊读取最近 15 分钟，话题读取最新一页。每次只处理命令之前的发言。配置的群问答模型提取规则草稿，服务端核对逐字原文后保存待审核候选，并向 Owner 私发卡片。Owner 在「审核发布」核对条款、适用范围和生效时点后发布。
+
 ## 评测与测试
 
 北辰和鹭洲的封存集有 20 道题，涵盖规则生效与到期、权限拒绝、冲突和澄清。整题通过要求该题所有适用的覆盖与治理检查均通过。多项目架构回归还会运行项目改名、编号和检索顺序变化等场景变体，见[回归与部署说明](evaluation/architecture-regression.md)。
