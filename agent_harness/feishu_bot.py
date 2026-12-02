@@ -623,7 +623,12 @@ def process_message(db, client):
         has_turn = db.execute("SELECT 1 FROM feishu_message_turns WHERE message_id=?",
                               (row["message_id"],)).fetchone()
         bridge = {"message_id": row["message_id"]} if has_turn else {}
-        result = _ask_backend(row["chat_id"], row["question"], **bridge)
+        if row["question"].rstrip("。！!") == "沉淀上述结论":
+            from .feishu_capture import capture_discussion
+            from .harness import Harness
+            result = capture_discussion(Harness(db), client, row, group_actor())
+        else:
+            result = _ask_backend(row["chat_id"], row["question"], **bridge)
         if feedback := result.get("feedback"):
             with db:
                 db.execute(

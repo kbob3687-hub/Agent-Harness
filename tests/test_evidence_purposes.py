@@ -4,7 +4,10 @@ import sqlite3
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock, patch
 
+from agent_harness.grounded_model import GroundedChatModel, REVIEW_PROMPT
+from agent_harness.hybrid import _retrieve
 from agent_harness.harness import Harness, execute
 
 
@@ -26,6 +29,10 @@ class Model:
         if self.final is None:
             return None, [], "provider_error"
         return self.final, [], None
+
+    def review_claims(self, trace, context, claims, alternatives):
+        return dict(purposes=self.first["purposes"], supported_claims=list(range(len(claims))),
+                    comparisons=["compatible"] * len(alternatives))
 
 
 def output(purposes, kind, ref, quote):
@@ -80,6 +87,99 @@ class EvidencePurposeTests(unittest.TestCase):
                             "歧管会上有什么提议？")["result"]
         self.assertIn("尚待确认", proposal["answer"])
 
+    def test_single_citation_cannot_hide_active_conflict_outside_retrieval(self):
+        a, b = "A1#handover", "A2#handover"
+        claim = output(["requirement"], "requirement", a, RULES["A1"])
+        model = Model(claim, claim)
+
+        def one_sided(*args):
+            return [row for row in _retrieve(*args) if row["ref"] != b]
+
+        with patch("agent_harness.hybrid._retrieve", side_effect=one_sided):
+            for mode in ("scoped_bm25", "auto", "tool_agent"):
+                with self.subTest(mode=mode):
+                    calls = [dict(id="read-a", function=dict(name="read_clause_context", arguments=json.dumps({"ref": a})))]
+                    turns = iter([(None, calls, None), (claim, [], None)])
+                    model.next_turn = lambda *_args: next(turns)
+                    self.h.embedder = SimpleNamespace(name="fixture", scores=lambda _query, bodies: [1] * len(bodies))
+                    run = self.ask(model, "歧管交接佩戴徽章要求？", mode=mode)
+                    self.assertEqual(run["result"]["status"], "conflict")
+                    self.assertEqual(run["result"]["citations"], [a, b])
+                    self.assertIsNotNone(run["result"]["ticket"])
+                    self.assertNotIn("必须佩戴", run["result"]["answer"])
+                    self.assertEqual(run["continuation"]["conflict_refs"], [a, b])
+
+    def test_structured_path_retains_deterministic_signed_amount_conflicts(self):
+        a, b = "A1#handover", "A2#handover"
+        for ref, amount in [(a, 100), (b, 200)]:
+            self.db.execute("UPDATE chunks SET body=?, amount=? WHERE ref=?",
+                            (f"歧管交接费用上限为 {amount} 元/次。", amount, ref))
+        self.db.commit()
+        claim = output(["requirement"], "requirement", a, "歧管交接费用上限为 100 元/次。")
+        result = self.ask(Model(claim), "歧管交接每次费用上限？")["result"]
+        self.assertEqual(result["status"], "conflict")
+        self.assertEqual(result["citations"], [a, b])
+
+    def test_independent_review_rejects_wrong_purpose_and_wrong_topic(self):
+        for question, purpose, reason in [
+            ("歧管交接必须佩戴哪种徽章？", "requirement", "purpose_mismatch"),
+            ("歧管交接时实际清点了多少枚徽章？", "fact", "irrelevant_or_unsupported_claim"),
+        ]:
+            with self.subTest(question=question):
+                wrong = output(["fact"], "fact", "A3#progress", "歧管已完成压力复测。")
+                client = Mock()
+
+                def complete(*, messages, **config):
+                    if messages[0]["content"] == REVIEW_PROMPT:
+                        payload = json.loads(messages[1]["content"])
+                        self.assertEqual(payload["question"], question)
+                        self.assertNotIn("purposes", payload)
+                        self.assertNotIn("answer", payload)
+                        response = dict(purposes=[purpose], supported_claims=[], comparisons=[])
+                    else:
+                        response = wrong
+                    return SimpleNamespace(choices=[SimpleNamespace(
+                        message=SimpleNamespace(content=json.dumps(response)), finish_reason="stop",
+                    )], id="fixture", model="fixture", usage=None)
+
+                client.chat.completions.create.side_effect = complete
+                run = self.ask(GroundedChatModel(client, RuntimeError, "fixture"), question)
+                self.assertEqual(run["result"]["status"], "need_evidence")
+                self.assertNotIn("压力复测", run["result"]["answer"])
+                self.assertTrue(any(e.get("reason") == reason for e in run["events"]))
+                self.assertTrue(any(e.get("task") == "claim_review" for e in run["events"]))
+
+    def test_independent_review_checks_other_active_rules_and_fails_closed(self):
+        a, b = "A1#handover", "A2#handover"
+        alternative = "领用记录完成后方可转交歧管。"
+        self.db.execute("UPDATE chunks SET body=? WHERE ref=?", (alternative, b))
+        self.db.commit()
+        model = Model(output(["requirement"], "requirement", a, RULES["A1"]))
+
+        for comparisons, status in [([], "need_evidence"), (["compatible"], "answer"),
+                                    (["conflict"], "conflict")]:
+            with self.subTest(comparisons=comparisons):
+                with patch.object(model, "review_claims", return_value=dict(
+                    purposes=["requirement"], supported_claims=[0], comparisons=comparisons,
+                )) as review:
+                    result = self.ask(model, "歧管交接佩戴徽章要求？")["result"]
+                self.assertEqual(result["status"], status)
+                self.assertEqual(review.call_args.args[-1],
+                                 [dict(claim=0, ref=b, body=alternative, conditions={})])
+                if status == "conflict":
+                    self.assertEqual(result["citations"], [a, b])
+
+    def test_review_does_not_receive_an_unauthorized_competing_rule(self):
+        a = "A1#handover"
+        self.db.execute("UPDATE docs SET visibility='allowlist' WHERE id='A2'")
+        self.db.commit()
+        model = Model(output(["requirement"], "requirement", a, RULES["A1"]))
+        with patch.object(model, "review_claims", wraps=model.review_claims) as review:
+            result = self.ask(model, "歧管交接佩戴徽章要求？")["result"]
+        self.assertEqual(result["status"], "answer")
+        self.assertEqual(result["citations"], [a])
+        self.assertEqual(review.call_args.args[-1], [])
+
     def test_conflict_survives_later_model_choice_and_is_deduplicated(self):
         a, b = "A1#handover", "A2#handover"
         conflict = dict(status="conflict", topic_ref=b, answer="证据相反", citations=[a, b], conflict_refs=[b, a])
@@ -122,6 +222,14 @@ class EvidencePurposeTests(unittest.TestCase):
                           "我是持有证书的人，怎么交接歧管？", continue_from=first["run_id"])
         self.assertEqual(second["result"]["status"], "answer")
         self.assertEqual(second["result"]["citations"], [a])
+        for ref, group, body in [(a, "持有证书", "持有证书的人可以交接歧管。"),
+                                 (b, "无证人员", "无证人员禁止交接歧管。")]:
+            model = Model(output(["requirement"], "requirement", ref, body))
+            with patch.object(model, "review_claims", wraps=model.review_claims) as review:
+                independent = self.ask(model, f"我是{group}，怎么交接歧管？")
+            self.assertEqual(independent["result"]["status"], "answer")
+            self.assertEqual(independent["result"]["citations"], [ref])
+            self.assertEqual(review.call_args.args[-1], [])
 
     def test_parallel_replacement_and_withdrawal_preserve_old_releases(self):
         from agent_harness.hybrid import _pool

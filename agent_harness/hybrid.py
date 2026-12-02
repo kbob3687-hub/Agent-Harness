@@ -7,7 +7,9 @@ import re
 
 from .followup import recognize
 from . import tool_agent
-from .evidence import applicable_ref, claims_for, render_claims, reported_conflict
+from .evidence import (
+    applicable_ref, claims_for, competing_requirements, render_claims, reported_conflict, verify_assessment,
+)
 from .review import sources_for
 from .source_authority import SIGNED_SOURCES as SIGNED, source_authority
 
@@ -514,6 +516,33 @@ def ask(
                     decisive = {claim["ref"] for claim in claims if claim["kind"] == "requirement"}
                     if decisive & pending_refs != {applicable}:
                         return None
+                conflicts, alternatives = competing_requirements(claims, candidates, active, question)
+                if conflicts:
+                    pending_refs.update(conflicts)
+                    trace.log("model_validation", decision="rejected", reason="detected_rule_conflict",
+                              evidence_ids=sorted(conflicts))
+                    stop("rule_conflict")
+                    return confirm_conflict()
+                if len(alternatives) > 24:
+                    trace.log("model_validation", decision="rejected", reason="too_many_competing_requirements")
+                    return None
+                review = getattr(harness.model, "review_claims", None)
+                review_claims = [
+                    {**claim, "conditions": json.loads(candidates[claim["ref"]]["conditions"])}
+                    for claim in claims
+                ]
+                assessment = review(trace, context, review_claims, alternatives) if review else None
+                conflicts, reason = verify_assessment(assessment, output["purposes"], claims, alternatives)
+                if reason:
+                    trace.log("model_validation", decision="rejected", reason=reason)
+                    return None
+                if conflicts:
+                    pending_refs.update(conflicts)
+                    trace.log("model_validation", decision="rejected", reason="reviewed_rule_conflict",
+                              evidence_ids=sorted(conflicts))
+                    stop("rule_conflict")
+                    return confirm_conflict()
+                if applicable:
                     trace.log("conflict_resolution", reason="applicability", ref=applicable)
                     pending_refs.clear()
                     trace.data["continuation"].pop("conflict_refs", None)
@@ -686,7 +715,7 @@ def ask(
                     trace.log(
                         "auto_route",
                         path="fast",
-                        reason=f"validated_{first['status']}",
+                        reason=f"validated_{verdict['result']['status']}",
                         topic_ref=ref,
                     )
                     return verdict
@@ -754,6 +783,8 @@ def ask(
         if problem == "provider_error":
             break
         correction = "按系统的 JSON 格式返回 topic_ref、有效引用和逐字引文。缺关键适用条件请先提问。"
+        if structured:
+            correction += "只保留直接回答所问对象的 claims；citations 必须与这些 claims 的 ref 完全一致。"
     if pending_refs:
         return confirm_conflict()
     return answer("need_evidence", "暂时无法从当前证据验证答案。", model_status=problem)

@@ -112,6 +112,10 @@ CREATE TABLE IF NOT EXISTS feishu_message_turns(
   reply_id TEXT, effective_question TEXT, clarification TEXT
 );
 CREATE INDEX IF NOT EXISTS feishu_turn_sender ON feishu_message_turns(sender_id,received_at);
+CREATE TABLE IF NOT EXISTS feishu_discussion_reviews(
+  message_id TEXT PRIMARY KEY REFERENCES feishu_bot_messages,
+  project TEXT NOT NULL, candidates TEXT NOT NULL, notified_at TEXT
+);
 CREATE TABLE IF NOT EXISTS feishu_rule_reviews(
   change_id INTEGER PRIMARY KEY REFERENCES feishu_changes,
   candidate INTEGER NOT NULL UNIQUE REFERENCES raw_candidates,

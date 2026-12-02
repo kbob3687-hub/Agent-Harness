@@ -196,4 +196,4 @@ if __name__ == "__main__":
             results[variant] = {"failed": 1, "causes": {"run_error": 1}, "error_type": type(error).__name__}
             print(variant, type(error).__name__, flush=True)
         save(args.output / "summary.json", results)
-    raise SystemExit(int(any(result["failed"] for result in results.values())))\n
+    raise SystemExit(int(any(result["failed"] for result in results.values())))

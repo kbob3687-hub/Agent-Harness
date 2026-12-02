@@ -1,0 +1,92 @@
+import json
+import sqlite3
+import unittest
+from unittest.mock import Mock, patch
+
+from agent_harness.feishu_bot import enqueue_message, process_message
+from agent_harness.harness import Harness, execute
+
+
+PROPOSAL = "青禾夜间交接的异常件目前只有一人核对，建议改成两人确认。"
+DECISION = (
+    "确认：仅青禾夜班交接异常件时须由两人确认，普通件和白班照旧，"
+    "2026年12月1日20:00起执行。"
+)
+ENV = {
+    "FEISHU_GROUP_ID": "oc_demo", "FEISHU_BOT_OPEN_ID": "ou_bot",
+    "FEISHU_GROUP_ACTOR": "dual", "FEISHU_GROUP_CAPTURE_PROJECT": "qinghe",
+    "FEISHU_ACTOR_OPEN_IDS": '{"q_owner":"ou_owner"}',
+    "FEISHU_WORKBENCH_URL": "https://workbench.example.test",
+}
+
+
+def event():
+    return {"event": {
+        "sender": {"sender_type": "user", "sender_id": {"open_id": "ou_zhou"}},
+        "message": {"message_id": "om_capture", "chat_id": "oc_demo", "chat_type": "group",
+                    "message_type": "text", "thread_id": "omt_discussion",
+                    "content": json.dumps({"text": "@_bot 沉淀上述结论"}),
+                    "mentions": [{"key": "@_bot", "id": {"open_id": "ou_bot"}}]},
+    }}
+
+
+def messages():
+    def item(mid, ms, text, chat="oc_demo"):
+        return dict(message_id=mid, create_time=str(ms), msg_type="text", chat_id=chat,
+                    sender={"sender_type": "user"}, body={"content": json.dumps({"text": text})})
+    return [item("om_later", 6, "不应读取命令后的发言"),
+            item("om_capture", 5, "沉淀上述结论"),
+            item("om_other", 4, "另一个群的资料", "oc_other"),
+            item("om_owner", 3, DECISION), item("om_staff", 2, PROPOSAL)]
+
+
+class DiscussionCaptureTests(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(":memory:")
+        self.addCleanup(self.db.close)
+        self.h = Harness(self.db)
+        execute(self.db, self.h, "ingest")
+        self.enterContext(patch.dict("os.environ", {**ENV, "FEISHU_GROUP_API_KEY": "fixture"}))
+        self.client = Mock()
+        self.client.discussion_messages.return_value = messages()
+        self.model = Mock()
+        self.model.extract.return_value = ({"claims": [{
+            "quote": DECISION, "project": "qinghe", "effective_text": "2026年12月1日20:00",
+            "rule_text": "青禾夜班交接异常件时，须由两人确认。普通件和白班照旧。",
+        }]}, {})
+        self.enterContext(patch("agent_harness.feishu_capture.DiscussionModel.connect", return_value=self.model))
+
+    def test_mentions_stage_verified_draft_and_send_owner_card_once(self):
+        self.assertTrue(enqueue_message(self.db, event()))
+        self.client.reply_card.side_effect = [RuntimeError("temporary reply failure"), "om_reply"]
+        with patch("agent_harness.feishu_bot._ask_backend") as ask:
+            self.assertTrue(process_message(self.db, self.client))
+            with self.db:
+                self.db.execute("UPDATE feishu_bot_messages SET ready_at=0")
+            self.assertTrue(process_message(self.db, self.client))
+        ask.assert_not_called()
+        self.assertFalse(enqueue_message(self.db, event()))
+        self.model.extract.assert_called_once_with(PROPOSAL + "\n" + DECISION, {"qinghe": "青禾"})
+        self.assertEqual(self.client.discussion_messages.call_args.args[:2], ("oc_demo", "omt_discussion"))
+        self.client.send_review_card.assert_called_once()
+        owner, card, _ = self.client.send_review_card.call_args.args
+        self.assertEqual(owner, "ou_owner")
+        self.assertIn("12-01T20:00", json.dumps(card, ensure_ascii=False))
+        row, = self.db.execute("SELECT * FROM raw_candidates").fetchall()
+        draft = json.loads(row["extraction"])
+        self.assertEqual((row["state"], row["quote"]), ("pending", DECISION))
+        self.assertEqual(draft["source_message_ids"], ["om_owner"])
+        self.assertIn(f"candidate={row['id']}", json.dumps(card))
+        self.assertIsNone(row["published_ref"])
+
+    def test_disabled_project_and_unverifiable_quote_do_not_notify(self):
+        with patch.dict("os.environ", {"FEISHU_GROUP_CAPTURE_PROJECT": ""}):
+            self.assertTrue(enqueue_message(self.db, event()))
+            self.assertTrue(process_message(self.db, self.client))
+            self.client.discussion_messages.assert_not_called()
+        with self.db:
+            self.db.execute("UPDATE feishu_bot_messages SET status='verified'")
+        self.model.extract.return_value[0]["claims"][0]["quote"] = DECISION + "模型补造内容"
+        self.assertTrue(process_message(self.db, self.client))
+        self.client.send_review_card.assert_not_called()
+        self.assertEqual(self.db.execute("SELECT count(*) FROM raw_candidates").fetchone()[0], 0)

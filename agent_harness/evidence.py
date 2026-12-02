@@ -14,6 +14,8 @@ PURPOSES = {
 }
 LABELS = {"requirement": "现行依据", "fact": "事实记录", "proposal": "经验或提议"}
 SENTENCES = re.compile(r"[^。！？\n]+[。！？]?[^\S\n]*")
+MODAL = re.compile(r"严禁|禁止|不得|不允许|不可以|必须|务必|允许|可以")
+PROHIBITIONS = {"严禁", "禁止", "不得", "不允许", "不可以"}
 
 
 def claims_for(output, candidates, question):
@@ -61,6 +63,68 @@ def render_claims(claims, purposes):
         f"{LABELS[kind]}\n" + ("\n".join(sections[kind]) if sections[kind] else "缺少足够依据。")
         for kind in dict.fromkeys(purposes)
     )
+
+
+def competing_requirements(claims, candidates, active, question):
+    """Compare signed clauses in the same active scope, including those missed by retrieval."""
+    conflicts, alternatives = set(), []
+    for index, claim in enumerate(claims):
+        if claim["kind"] != "requirement":
+            continue
+        selected = candidates[claim["ref"]]
+        for other in active.values():
+            if (other["ref"] == selected["ref"] or other["source_type"] not in SIGNED_SOURCES
+                    or other["space"] != selected["space"] or other["family"] != selected["family"]):
+                continue
+            if applicable_ref([selected, other], question) == selected["ref"]:
+                continue
+            amounts = selected["amount"], other["amount"]
+            if (None not in amounts and amounts[0] != amounts[1]) or _opposite_modalities(
+                claim["quote"], other["body"]
+            ):
+                conflicts.update((selected["ref"], other["ref"]))
+            else:
+                alternatives.append(dict(claim=index, ref=other["ref"], body=other["body"],
+                                         conditions=json.loads(other["conditions"])))
+    return conflicts, alternatives
+
+
+def _opposite_modalities(quote, body):
+    def rules(text):
+        for sentence in SENTENCES.findall(text):
+            normalized = re.sub(r"\s+", "", sentence).rstrip("。！？")
+            operators = list(MODAL.finditer(normalized))
+            if len(operators) == 1:
+                operator = operators[0]
+                predicate = normalized[:operator.start()], normalized[operator.end():]
+                yield predicate, operator[0] in PROHIBITIONS
+
+    other_rules = set(rules(body))
+    return any((predicate, not prohibited) in other_rules for predicate, prohibited in rules(quote))
+
+
+def verify_assessment(assessment, purposes, claims, alternatives):
+    """Apply the independent review only if it covers the full proposed answer and every alternative."""
+    if not isinstance(assessment, dict):
+        return None, "claim_review_unavailable"
+    expected = assessment.get("purposes")
+    supported = assessment.get("supported_claims")
+    comparisons = assessment.get("comparisons")
+    if (not isinstance(expected, list) or not expected
+            or any(not isinstance(kind, str) or kind not in PURPOSES for kind in expected)
+            or not isinstance(supported, list) or any(type(index) is not int for index in supported)
+            or not isinstance(comparisons, list) or len(comparisons) != len(alternatives)
+            or any(value not in ("compatible", "conflict", "uncertain") for value in comparisons)):
+        return None, "invalid_claim_review"
+    if set(expected) != set(purposes):
+        return None, "purpose_mismatch"
+    if set(supported) != set(range(len(claims))):
+        return None, "irrelevant_or_unsupported_claim"
+    conflicts = set()
+    for related, comparison in zip(alternatives, comparisons, strict=True):
+        if comparison != "compatible":
+            conflicts.update((claims[related["claim"]]["ref"], related["ref"]))
+    return conflicts, None
 
 
 def reported_conflict(output, candidates):

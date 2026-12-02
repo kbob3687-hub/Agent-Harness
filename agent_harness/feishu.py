@@ -125,6 +125,14 @@ class FeishuClient:
                                            "content": encode(card), "uuid": key},
                       token=self._token(as_bot=True))
 
+    def discussion_messages(self, chat_id, thread_id, received_at):
+        query = {"container_id_type": "thread" if thread_id else "chat",
+                 "container_id": thread_id or chat_id, "sort_type": "ByCreateTimeDesc", "page_size": 30}
+        if not thread_id:
+            query.update(start_time=int(received_at) - 15 * 60, end_time=int(received_at) + 1)
+        response = self._request("/im/v1/messages", query=query, token=self._token(as_bot=True))
+        return response["data"]["items"]
+
     def folder_files(self, folder):
         query = {"page_size": 200, "folder_token": folder}
         seen = set()
