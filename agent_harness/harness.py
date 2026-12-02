@@ -1,9 +1,10 @@
-"""Reimbursement QA with a local template and model-backed comparison modes."""
+"""Scoped knowledge QA and a local subsidy demonstration."""
 
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import sqlite3
@@ -12,6 +13,7 @@ from uuid import uuid4
 
 from .followup import recognize
 from . import hybrid
+from .evidence import validated_conditions
 from .source_authority import source_authority
 
 PACKAGE = Path(__file__).resolve().parent
@@ -70,6 +72,7 @@ def build_hash():
                 "followup.py",
                 "cli.py",
                 "hybrid.py",
+                "evidence.py",
                 "embeddings.py",
                 "grounded_model.py",
                 "tool_agent.py",
@@ -110,8 +113,9 @@ def instant(text):
 
 
 class Trace:
-    def __init__(self, actor, operation, request):
+    def __init__(self, actor, operation, request, *, on_event=None):
         self.start = perf_counter()
+        self.on_event = on_event
         self.data = dict(
             run_id=uuid4().hex,
             started_at=timestamp(),
@@ -125,13 +129,14 @@ class Trace:
         )
 
     def log(self, step, **values):
-        self.data["events"].append(
-            dict(
-                step=step,
-                elapsed_ms=round((perf_counter() - self.start) * 1000, 3),
-                **values,
-            )
+        event = dict(
+            step=step,
+            elapsed_ms=round((perf_counter() - self.start) * 1000, 3),
+            **values,
         )
+        self.data["events"].append(event)
+        if self.on_event is not None:
+            self.on_event(event)
 
     def finish(self, db, **result):
         self.log("finish", status=result["status"])
@@ -159,6 +164,7 @@ class Harness:
         raw = (pack / "config/manifest.json").read_bytes()
         self.manifest_hash = sha(raw)
         self.m = json.loads(raw)
+        self.subsidy_demo = pack.resolve() == PACK.resolve() or self.m.get("demo_adapter") == "subsidy"
         media_path = pack / "config/source_media.json"
         media_ids = []
         base_hash = self.manifest_hash
@@ -174,19 +180,31 @@ class Harness:
             self.m["documents"].extend(media)
             self.m["releases"]["R0"]["documents"].extend(media_ids)
             self.manifest_hash = sha(raw + b"\x00" + media_raw)
+        self.known_manifest_hashes = {self.manifest_hash, base_hash}
         self.docs = {d["id"]: d for d in self.m["documents"]}
         if media_ids:
             self._add_media_sources(base_hash, media_ids)
         projects_path = pack / "config/feishu_projects.json"
         if projects_path.is_file():
-            projects = json.loads(projects_path.read_text("utf-8"))
-            self.m["spaces"].update(projects["spaces"])
-            self.m["actors"].update(projects["actors"])
-            for actor, spaces in projects["memberships"].items():
-                self.m["actors"][actor]["member"].extend(spaces)
-        self._backfill_print_limits()
+            self._load_projects(projects_path)
+        if pack == PACK and (site_projects := os.getenv("AGENT_HARNESS_PROJECT_CONFIG")):
+            self._load_projects(Path(site_projects))
+        if self.subsidy_demo:
+            self._backfill_print_limits()
         with self.db:
             hybrid.index_windows(self.db, TZ, instant)
+
+    def _load_projects(self, path):
+        projects = json.loads(path.read_text("utf-8-sig"))
+        self.m["spaces"].update(projects.get("spaces", {}))
+        self.m["actors"].update(projects.get("actors", {}))
+        for actor, spaces in projects.get("memberships", {}).items():
+            members = self.m["actors"][actor]["member"]
+            members[:] = list(dict.fromkeys([*members, *spaces]))
+        for role in self.m["actors"].values():
+            unknown = set(role.get("member", ())) | set(role.get("owner", ()))
+            if unknown - self.m["spaces"].keys():
+                raise ValueError(f"项目配置中的成员或负责人引用了未注册的项目：{path}")
 
     def _add_media_sources(self, base_hash, media_ids):
         """Add the sample references to a database built from this exact base manifest."""
@@ -196,15 +214,15 @@ class Harness:
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             base = self.db.execute(exists, (base_hash,)).fetchone()
-            if not base or self.db.execute(
-                "SELECT 1 FROM releases WHERE manifest_sha<>? LIMIT 1", (base_hash,)
-            ).fetchone():
+            if not base or self.db.execute("SELECT 1 FROM releases WHERE manifest_sha=? LIMIT 1",
+                                           (self.manifest_hash,)).fetchone():
                 return
-            trace = Trace("local_admin", "ingest", {"release": "R0", "reason": "source_media"})
-            self._load_documents("R0", base["seq"], media_ids, trace)
-            self.db.execute("UPDATE releases SET manifest_sha=? WHERE manifest_sha=?",
-                            (self.manifest_hash, base_hash))
-            trace.finish(self.db, status="indexed", release="R0", documents=media_ids)
+            seq = self.db.execute("SELECT max(seq) FROM releases").fetchone()[0] + 1
+            release = f"M{seq}"
+            trace = Trace("local_admin", "ingest", {"release": release, "reason": "source_media"})
+            self.db.execute("INSERT INTO releases VALUES(?,?,?)", (seq, release, self.manifest_hash))
+            self._load_documents("R0", seq, media_ids, trace)
+            trace.finish(self.db, status="indexed", release=release, documents=media_ids)
 
     def review_import(self, actor, workspace, source, artifact):
         from .review import import_artifact
@@ -238,7 +256,7 @@ class Harness:
         if doc in self.docs:
             return self.docs[doc]["title"]
         if source := self.db.execute(
-            "SELECT title FROM feishu_indexed_sources WHERE indexed_doc=?", (doc,)
+            "SELECT title FROM feishu_source_versions WHERE indexed_doc=?", (doc,)
         ).fetchone():
             return source["title"]
         row = self.db.execute(
@@ -273,7 +291,7 @@ class Harness:
         ).fetchone()
         if not row:
             raise ValueError("快照尚未接入，请检查 release 或先运行 ingest")
-        if row["manifest_sha"] != self.manifest_hash:
+        if row["manifest_sha"] not in self.known_manifest_hashes:
             raise ValueError("接入清单已变化，请在新数据库重建快照")
         return row
 
@@ -306,8 +324,8 @@ class Harness:
             """SELECT c.ref,c.body,d.space,d.recorded_on
                FROM chunks c JOIN docs d ON c.doc=d.id JOIN releases r ON r.seq=d.release_seq
                WHERE c.family='print' AND c.amount IS NULL AND d.source_type='sop'
-               AND r.manifest_sha=? ORDER BY c.id""",
-            (self.manifest_hash,),
+               AND r.manifest_sha=? AND d.id IN (SELECT value FROM json_each(?)) ORDER BY c.id""",
+            (self.manifest_hash, encode(list(self.docs))),
         ).fetchall()
         if rows:
             with self.db:
@@ -371,7 +389,7 @@ class Harness:
                     raise ValueError(f"{ref} 归属错误")
                 body = body.strip()
                 amount = starts = replaces = None
-                if family in TOPICS and d["source_type"] == "sop":
+                if self.subsidy_demo and family in TOPICS and d["source_type"] == "sop":
                     amount, starts, replaces = self._signed_amount(
                         ref, family, d["space"], d["recorded_on"], body
                     )
@@ -383,6 +401,9 @@ class Harness:
                     "INSERT INTO search(rowid,tokens) VALUES(?,?)",
                     (row.lastrowid, " ".join(tokens(title + body))),
                 )
+                if conditions := d.get("conditions", {}).get(ref):
+                    self.db.execute("INSERT INTO clause_conditions VALUES(?,?)",
+                                    (ref, validated_conditions(conditions, body)))
                 refs.append(ref)
             trace.log("index_document", doc=doc_id, sha256=digest, anchors=refs)
         hybrid.index_windows(self.db, TZ, instant)
@@ -438,15 +459,20 @@ class Harness:
             project = projects[0] if len(projects) == 1 else None
         return (project, "ok") if project in names else (None, "clarify")
 
-    def _readable(self, actor, release_seq, project=None):
+    def _readable(self, actor, release_seq, project=None, *, group_refs=None):
         spaces = self.m["actors"].get(actor, {}).get("member", [])
         if project is not None:
-            spaces = [space for space in spaces if space in (project, "team")]
+            spaces = [space for space in spaces if space in (project, "team")] if project in spaces else []
         placeholders = ",".join("?" for _ in spaces) or "NULL"
         clause = f""" WHERE d.release_seq<=? AND d.space IN ({placeholders})
                    AND (d.visibility='space_member' OR EXISTS
                      (SELECT 1 FROM readers r WHERE r.doc=d.id AND r.actor=?)) """
-        return clause, (release_seq, *spaces, actor)
+        params = (release_seq, *spaces, actor)
+        if group_refs is not None:
+            # JSON keeps large shared collections within SQLite's parameter limit.
+            clause += " AND d.visibility='space_member' AND c.ref IN (SELECT value FROM json_each(?))"
+            params += (encode(list(group_refs)),)
+        return clause, params
 
     def _rank(self, query, clause, params):
         expression = " OR ".join('"' + term + '"' for term in tokens(query))
@@ -473,12 +499,12 @@ class Harness:
         if scope_status != "ok":
             message = "当前无访问权限。" if scope_status == "deny" else "请指定要查询的项目。"
             return trace.finish(self.db, status=scope_status, answer=message, citations=[])
-        scope, params = self._readable(actor, snap["seq"], project)
-        scope += " AND EXISTS (SELECT 1 FROM feishu_indexed_sources s WHERE s.indexed_doc=d.id)"
-        if group_refs is not None:
-            placeholders = ",".join("?" for _ in group_refs) or "NULL"
-            scope += f" AND d.visibility='space_member' AND c.ref IN ({placeholders})"
-        rows = self._rank(term, scope, (*params, *(group_refs or ())))[:3]
+        scope, params = self._readable(actor, snap["seq"], project, group_refs=group_refs)
+        scope += " AND EXISTS (SELECT 1 FROM feishu_source_versions s WHERE s.indexed_doc=d.id)"
+        scope += " AND d.source_type!='archived'"
+        scope += " AND NOT EXISTS (SELECT 1 FROM knowledge_retirements k WHERE k.ref=c.ref AND k.release_seq<=? AND k.effective_from<=?)"
+        params += (snap["seq"], trace.data["request"]["as_of"])
+        rows = self._rank(term, scope, params)[:3]
         trace.log("feishu_baseline_lookup", evidence_ids=[row["ref"] for row in rows])
         if not rows:
             return trace.finish(self.db, status="need_evidence", space=project, citations=[],
@@ -588,7 +614,9 @@ class Harness:
             run = json.loads(row["data"])
             request = run["request"]
             intent = run.get("continuation")
-            if request.get("mode", "template") == mode and intent:
+            previous_mode = request.get("mode", "template")
+            scoped_modes = {"harness", "hybrid", "scoped_bm25", "auto", "tool_agent"}
+            if intent and (previous_mode == mode or {previous_mode, mode} <= scoped_modes):
                 return {
                     **intent,
                     "project": run["result"].get("space"),
@@ -709,7 +737,7 @@ class Harness:
             )
         evidence = []
         if mode == "rag":
-            clause, params = self._readable(actor, snap["seq"])
+            clause, params = self._readable(actor, snap["seq"], workspace)
             query = " ".join(
                 [turn["user"] for turn in context.get("history", [])]
                 + [context["question"]]
@@ -771,16 +799,21 @@ class Harness:
         history=(),
         continue_from=None,
         group_refs=None,
+        on_trace=None,
     ):
         from .feishu import SOURCE_LOOKUP, answer_history, is_history_question
 
-        if mode not in ("bare", "rag") and is_history_question(question):
-            trace = Trace(actor, "ask", dict(question=question, workspace=workspace, as_of=as_of, mode=mode))
+        mode = "hybrid" if mode == "harness" else "template" if mode == "subsidy_demo" else mode
+
+        if group_refs is None and mode not in ("bare", "rag") and is_history_question(question):
+            trace = Trace(
+                actor, "ask", dict(question=question, workspace=workspace, as_of=as_of, mode=mode),
+                on_event=on_trace,
+            )
             trace.log("feishu_history_lookup")
             return trace.finish(self.db, **answer_history(self, actor, workspace, question, as_of))
         snap = self._release(release)
         at = instant(as_of)
-        requested_at = at
         tr = Trace(
             actor,
             "ask",
@@ -791,6 +824,7 @@ class Harness:
                 release=snap["name"],
                 mode=mode,
             ),
+            on_event=on_trace,
         )
         context = {
             "question": question,
@@ -799,6 +833,14 @@ class Harness:
         }
         if match := SOURCE_LOOKUP.match(question):
             return self._source_lookup(tr, actor, workspace, snap, question[match.end():], group_refs)
+        if mode == "publication_check":
+            if workspace not in self.m["actors"].get(actor, {}).get("member", ()):
+                return tr.finish(self.db, status="deny", citations=[])
+            rows, _, _ = hybrid._pool(self, actor, snap, workspace, at, group_refs)
+            row = next((item for item in rows if item["ref"] == question and item["space"] == workspace), None)
+            if row:
+                return tr.finish(self.db, status="answer", citations=[row["ref"]], answer=row["body"], amount=row["amount"])
+            return tr.finish(self.db, status="need_evidence", citations=[])
         if mode != "template" and self.model is None:
             raise ValueError("此模式需要配置模型")
         if history:
@@ -812,6 +854,12 @@ class Harness:
                 self, tr, snap, actor, workspace, question, at, mode, continue_from, UNITS, group_refs
             )
 
+        if mode != "template":
+            raise ValueError("未知的问答模式")
+        return self._ask_subsidy_demo(tr, actor, workspace, question, snap, at, continue_from)
+
+    def _ask_subsidy_demo(self, tr, actor, workspace, question, snap, at, continue_from):
+        requested_at = at
         topics = [
             f for f, aliases in TOPICS.items() if any(a in question for a in aliases)
         ]
@@ -819,7 +867,7 @@ class Harness:
         followup = None
         receipt = "电子回执" in question
         if not receipt and len(topics) <= 1 and continue_from:
-            prior = self._prior_intent(actor, continue_from, mode)
+            prior = self._prior_intent(actor, continue_from, "template")
             if prior and (not topics or topics == [prior["family"]]):
                 followup = recognize(
                     question,
@@ -831,6 +879,7 @@ class Harness:
                     prior["family"],
                     requested_at,
                     (*TOPICS[topics[0]], LABELS[topics[0]]) if topics else (),
+                    subsidy_demo=True,
                 )
                 if followup:
                     resumed = prior
@@ -900,8 +949,9 @@ class Harness:
                 "请指定要查询的补贴事项。当前支持午餐、夜间返程和现场物料额度。",
             )
         scope_clause, scope_params = self._readable(actor, snap["seq"], project)
-        clause = scope_clause + " AND c.family=? "
-        params = (*scope_params, family)
+        clause = scope_clause + (" AND c.family=? AND NOT EXISTS (SELECT 1 FROM knowledge_retirements k "
+                                 "WHERE k.ref=c.ref AND k.release_seq<=? AND k.effective_from<=?) ")
+        params = (*scope_params, family, snap["seq"], at)
         ranked = self._rank(question + " " + " ".join(TOPICS[family]), clause, params)
         tr.log(
             "retrieve",
@@ -949,7 +999,6 @@ class Harness:
             elif followup.same_time or requested_at == resumed["asked_as_of"]:
                 at, reason = resumed["as_of"], "previous_as_of"
             tr.data["request"].update(asked_as_of=requested_at, as_of=at)
-            context["as_of"] = at
             tr.log(
                 "resolve_as_of",
                 reason=reason,
@@ -1089,41 +1138,6 @@ class Harness:
         fields = {}
         tr.log("evidence", ref=r["ref"], source_sha256=r["digest"], quote=r["body"],
                source_type=r["source_type"], **source_authority(r["source_type"]))
-        if mode == "harness":
-            self.db.commit()
-            selected = {**self._evidence(r), "valid_from": r["starts"]}
-            model_context = {**context, "resolved_project": scope_name}
-            if resumed:
-                model_context["question"] = (
-                    f"{scope_name}{LABELS[family]}的额度上限是多少？"
-                )
-            correction = None
-            for _ in range(2):
-                output, problem = self.model.generate(
-                    tr, model_context, [selected], correction
-                )
-                if output is not None:
-                    if (
-                        output["status"] == "answer"
-                        and type(output.get("amount")) is int
-                        and (output["amount"], output.get("unit"), output["citations"])
-                        == (value, unit, refs)
-                    ):
-                        value, unit, refs = (
-                            output["amount"],
-                            output["unit"],
-                            output["citations"],
-                        )
-                        renderer = "validated_model_fields"
-                        fields["model_status"] = "accepted"
-                        tr.log("model_validation", decision="accepted")
-                        break
-                    problem = "fact_or_citation_mismatch"
-                tr.log("model_validation", decision="rejected", reason=problem)
-                fields["model_status"] = f"fallback:{problem}"
-                if problem == "provider_error":
-                    break
-                correction = "请只根据已裁决的条款返回金额、规范单位和对应的证据 ID。"
         msg = f"{scope_name}{LABELS[family]}上限为 {value} 元/{unit}。"
         if resumed:
             msg = f"按 {at[:19].replace('T', ' ')}（北京时间）的口径，{msg}"

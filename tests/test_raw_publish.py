@@ -12,7 +12,7 @@ from agent_harness.harness import Harness, ROOT, execute
 SOURCE = ROOT / "evaluation/fixtures/raw-ingest/巡展工作台产品说明.md"
 ARTIFACT = ROOT / "runs/raw-ingest-dev-02/001-44c3eb698ec7.json"
 DECISION = dict(
-    family="kit", effective_from="2026-11-29T09:30:00+08:00", amount=360, unit="场"
+    family="kit", effective_from="2026-11-29T09:30:00+08:00", amount=360, unit="场", replaces="Q01#kit"
 )
 KIT_QUESTION = "普通场次的现场物料采购按现行规则每场上限多少？"
 

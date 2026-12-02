@@ -33,13 +33,15 @@ project 仅可填 allowed_projects 中的项目键。必须在 quote 里看到�
 范围不明或只是在对比其他项目时填 null。speaker 是 quote 中原文写明的发言或签发人姓名。
 effective_text 是 quote 中明确指向执行起始或拟执行时间的一段逐字日期文本。
 讨论日期、文档发布日期、上下线事件、相对日期或不明时不要补造生效时间。
-收集决定业务权限、审批、报销、履约口径的规则、提议、确认和否定。
+收集现行规则、已经发生的项目进展或决定、历史处置和未确认提议。保留结论对象、日期和原文语气。
 机构正式发布的对外开放时段、闭馆例外和服务受理窗口属于规则。即使公告是历史资料，也应保留原文写明的适用范围和日期。
-略过界面操作、教程、体验反馈、普通安排，以及「以正式规则为准」但没有说明口径的提示。字段缺证填 null。
+略过缺少业务信息的界面操作和教程，以及「以正式规则为准」但没有说明口径的提示。字段缺证填 null。
 一段最多返回六条最相关候选。"""
 
 
 class ExtractionModel(ChatModel):
+    prompt = PROMPT
+
     def extract(self, text, projects):
         started = perf_counter()
         evidence = {"allowed_projects": projects, "source_text": text}
@@ -47,7 +49,7 @@ class ExtractionModel(ChatModel):
         try:
             response = self.client.chat.completions.create(
                 messages=[
-                    {"role": "system", "content": PROMPT},
+                    {"role": "system", "content": self.prompt},
                     {
                         "role": "user",
                         "content": json.dumps(evidence, ensure_ascii=False),

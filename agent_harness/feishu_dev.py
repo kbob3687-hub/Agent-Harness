@@ -4,13 +4,15 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-from time import sleep
+from time import monotonic, sleep
 
 
 def fingerprint(root):
     files = list((root / "agent_harness").rglob("*.py"))
     files.append(root / "agent_harness" / "schema.sql")
     files.extend(root.glob("*/config/*.json"))
+    if site_projects := os.getenv("AGENT_HARNESS_PROJECT_CONFIG"):
+        files.append(Path(site_projects))
     return {path: path.stat().st_mtime_ns for path in files if path.is_file()}
 
 
@@ -36,22 +38,34 @@ def main():
         ["agent_harness", "feishu-listen"],
     ]
     try:
+        failures = 0
         while True:
             version = fingerprint(root)
             children = []
+            started_at = monotonic()
+            failure = None
             try:
                 for command in commands:
                     child = subprocess.Popen([sys.executable, "-u", "-m", *command], cwd=root, env=env)
                     children.append(child)
                 while version == fingerprint(root):
-                    for child in children:
-                        if child.poll() is not None:
-                            raise SystemExit(child.returncode or 1)
+                    exited = next((child for child in children if child.poll() is not None), None)
+                    if exited is not None:
+                        failure = f"子进程退出，退出码 {exited.returncode}"
+                        break
                     sleep(1)
+            except OSError as exc:
+                failure = f"子进程启动失败（{type(exc).__name__}）"
             finally:
                 stop(children)
-            print("检测到后端文件变化，正在重新启动问答 API 和飞书监听。", flush=True)
-            sleep(1)
+            if failure:
+                failures = 1 if monotonic() - started_at >= 30 else min(failures + 1, 6)
+                delay = min(30, 2 ** (failures - 1))
+                print(f"{failure}，{delay} 秒后重新启动问答 API 和飞书监听。", flush=True)
+                sleep(delay)
+            else:
+                failures = 0
+                print("检测到后端文件变化，正在重新启动问答 API 和飞书监听。", flush=True)
     except KeyboardInterrupt:
         pass
 

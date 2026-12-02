@@ -1,6 +1,6 @@
 # Agent Harness
 
-一个面向多项目运营团队的活动补贴规则问答与审核工作台。
+一个面向多项目运营团队的知识问答与审核工作台，支持规则和业务资料的检索、引用与版本治理。
 
 ## 技术栈
 
@@ -32,7 +32,7 @@
 
 ### 3. 有足够依据就直接答，遇到冲突就交人确认
 
-自动路由先做限域混合检索。依据足够时，通过一次模型调用生成回答并校验引用。需要补证或转引时，可进入最多三次工具调用的追证流程。两条同级规则同时有效、又找不到明确的替代关系时，系统会并列原文，暂停给出确定金额，并把问题交给项目负责人。
+自动路由先做限域混合检索。服务端会检查拟答的引用和同事项下生效的正式依据，再独立核验引文是否回答用户所问。需要补证或转引时，可进入最多三次工具调用的追证流程。多条正式依据相互冲突且仍可能适用于同一对象时，系统会并列依据并交由项目负责人确认。
 
 ### 4. 从发现规则过时，到验证新规生效
 
@@ -115,9 +115,17 @@ python -m agent_harness feishu-listen
 
 飞书机器人可以受理指定群里明确 @ 它的文字问题，按群共享资料回答。添加 `im.message.receive_v1`，并开通接收群消息和以应用身份发送消息所需的权限。配置 `FEISHU_GROUP_ID`、`FEISHU_BOT_OPEN_ID` 和 `FEISHU_GROUP_API_TOKEN` 后，可以用 `FEISHU_GROUP_SOURCE_FOLDER` 指定共享资料文件夹。模型密钥可通过 `FEISHU_GROUP_API_KEY` 配置，默认读取 `DEEPSEEK_API_KEY`。本地联调可用 `python -m agent_harness.feishu_dev` 同时启动 API 和长连接监听。
 
+团队部署可通过 `AGENT_HARNESS_PROJECT_CONFIG` 配置项目、角色和成员范围；Web 请求可用 `AGENT_HARNESS_ACTOR_TOKENS` 绑定已验证身份。群资料可使用 `FEISHU_GROUP_SOURCE_DOCS` 逐篇配置，也可使用 `FEISHU_GROUP_SOURCE_FOLDER` 指定文件夹。群检索只使用机器人当前可读、且在该群授权范围内的资料。详细配置见[回归与部署说明](evaluation/architecture-regression.md)。
+
+#### 从群聊结论发起规则确认
+
+在规则结论所在的群或话题发送「@机器人 沉淀上述结论」。先设置 `FEISHU_GROUP_CAPTURE_PROJECT` 为该群允许沉淀的项目，`FEISHU_GROUP_ACTOR` 须是该项目成员。用 `FEISHU_ACTOR_OPEN_IDS` 映射项目 Owner，设置 `FEISHU_WORKBENCH_URL` 可从通知卡片打开对应候选。
+
+机器人通过[飞书会话历史接口](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/im-v1/message/list)读取该话题或群最近的文本发言，需要机器人在群内并具备读取历史消息的权限。普通群聊读取最近 15 分钟，话题读取最新一页。每次只处理命令之前的发言。配置的群问答模型提取规则草稿，服务端核对逐字原文后保存待审核候选，并向 Owner 私发卡片。Owner 在「审核发布」核对条款、适用范围和生效时点后发布。
+
 ## 评测与测试
 
-北辰和鹭洲的封存集有 20 道题，涵盖规则生效与到期、权限拒绝、冲突和澄清。整题通过要求该题所有适用的覆盖与治理检查均通过。
+北辰和鹭洲的封存集有 20 道题，涵盖规则生效与到期、权限拒绝、冲突和澄清。整题通过要求该题所有适用的覆盖与治理检查均通过。多项目架构回归还会运行项目改名、编号和检索顺序变化等场景变体，见[回归与部署说明](evaluation/architecture-regression.md)。
 
 | 实验组 | 整题自动通过 |
 | --- | ---: |
@@ -130,7 +138,7 @@ python -m agent_harness feishu-listen
 
 ```powershell
 python -m unittest discover -s tests -v
-python -m evaluation.verify_cli
+python -m evaluation.verify_cli --output runs/architecture-cli-01
 ```
 
 ## 仓库导航
