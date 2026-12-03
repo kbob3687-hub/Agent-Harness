@@ -184,7 +184,34 @@ export interface KnowledgeItem {
   visibility: string;
   recorded_on: string;
   release_name: string;
+  source_weight?: number;
+  source_label?: string;
   state: 'active' | 'superseded' | 'upcoming' | 'expired' | 'proposal' | 'withdrawn';
+}
+
+export interface GovernanceHealth {
+  workspace: string;
+  as_of: string;
+  release: ReleaseInfo;
+  active_rules: number;
+  team_rules: number;
+  project_rules: number;
+  upcoming_rules: number;
+  expiring_soon: { ref: string; title: string; ends: string }[];
+  open_tickets: {
+    total: number;
+    conflict: number;
+    supplement: number;
+    outdated: number;
+    change_request: number;
+  };
+  pending_candidates: number;
+  recent_runs: {
+    total: number;
+    escalated: number;
+    avg_ms: number;
+    avg_tokens: number;
+  };
 }
 
 export interface RawSample {
@@ -249,6 +276,7 @@ export interface RawCandidate {
   } | null;
   approved_by: string | null;
   published_ref: string | null;
+  rolled_back?: boolean;
   is_owner: boolean;
   full_text: string;
   regression?: { question: string; answer: string; run_id: string };
@@ -284,12 +312,54 @@ interface DevMetrics {
   observed_total_tokens: number;
 }
 
+export type HardEvalMode = 'bare' | 'flat_rag' | 'scoped_rag' | 'hybrid' | 'auto';
+
+export interface HardEvalCategoryStat {
+  tasks: number;
+  tasks_passed: number;
+}
+
+export interface HardEvalModeMetrics {
+  tasks: number;
+  tasks_passed: number;
+  coverage_opportunities: number;
+  coverage_passed: number;
+  governance_opportunities: number;
+  governance_passed: number;
+  context_purity_total: number;
+  context_purity_passed: number;
+  retrieval_opportunities: number;
+  retrieval_passed: number;
+  mrr: number | null;
+  mechanism_opportunities?: number;
+  mechanism_passed?: number;
+  model_calls: number;
+  model_errors?: number;
+  total_tokens: number;
+  avg_tokens?: number;
+  p50_ms: number;
+  p95_ms: number;
+  max_candidates_per_call?: number;
+  checks?: Record<string, number>;
+  categories?: Record<string, HardEvalCategoryStat>;
+}
+
+export interface HardEvalSummary {
+  pack?: string;
+  top_k?: number;
+  total_cases?: number;
+  modes_order?: HardEvalMode[];
+  modes: Partial<Record<HardEvalMode, HardEvalModeMetrics>>;
+  categories?: Record<string, Partial<Record<HardEvalMode, HardEvalCategoryStat>>>;
+}
+
 export interface EvalSummaryResponse {
   blind_eval: {
     seal_sha256: string;
     modes: Partial<Record<BlindMode, Partial<Record<string, number>>>>;
     bare_addendum?: { added_after_original_three_group_run: boolean };
   } | null;
+  hard_eval?: HardEvalSummary | null;
   auto_route: {
     regressions?: { passed: number; total: number };
     auto?: RouteMetrics;

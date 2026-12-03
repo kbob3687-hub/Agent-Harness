@@ -67,7 +67,12 @@ export function TopBar({
             <Folder size={16} aria-hidden />
             <select aria-label="当前项目" value={workspace} onChange={(e) => onWorkspaceChange(e.target.value)} disabled={!meta}>
               {!meta && <option value={workspace}>青禾</option>}
-              {Object.entries(spaces).map(([id, info]) => <option key={id} value={id}>{info.name}</option>)}
+              {Object.entries(spaces).map(([id, info]) => {
+                const readable = !meta || (meta.actors[actor]?.member ?? []).includes(id)
+                return <option key={id} value={id} disabled={!readable}>
+                  {info.name}{readable ? '' : '（无读权）'}
+                </option>
+              })}
             </select>
             <ChevronDown size={12} aria-hidden className="project-chevron" />
           </label>
@@ -76,12 +81,19 @@ export function TopBar({
         </div>
       </div>
       <div className="shell-width view-context">
-        <button className="view-date" aria-label={'查询日期 ' + queryDateLabel(asOf)}
-          onClick={() => { setDate(clockInput(asOf)); setDialog('date') }}>
-          <CalendarDays size={14} />{queryDateLabel(asOf)}<ChevronDown size={11} />
-        </button>
-        {release && <span className="view-version">历史版本 {release}</span>}
-        {actor !== 'dual' && <span className="view-role">{meta?.actors[actor]?.label ?? actor}</span>}
+        <span className="view-positioning">飞书群内零切换问答 · 工作台用于规则治理、回放与评测</span>
+        <div className="view-pills">
+          <button type="button" className="view-date"
+            onClick={() => { setKeyInput(getSessionApiKey()); setDialog('settings') }}
+            title="点击切换身份或回答模式">
+            {meta?.actors[actor]?.label ?? actor} · {modeNames[mode] ?? mode}
+          </button>
+          <button type="button" className="view-date" aria-label={'查询日期 ' + queryDateLabel(asOf)}
+            onClick={() => { setDate(clockInput(asOf)); setDialog('date') }}>
+            <CalendarDays size={14} />{queryDateLabel(asOf)}<ChevronDown size={11} />
+          </button>
+          <span className="view-version">{release ? `历史版本 ${release}` : '最新生效快照'}</span>
+        </div>
       </div>
       {dialog === 'date' && <Dialog title="按日期查询" onClose={() => setDialog(null)}>
         <form className="form-stack settings-form" onSubmit={(e) => {

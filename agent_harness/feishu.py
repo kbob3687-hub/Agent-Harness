@@ -7,7 +7,7 @@ import os
 import re
 from time import monotonic, sleep, time
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlencode, urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 
 from .harness import TZ, encode, instant, tokens
@@ -28,6 +28,29 @@ class FeishuError(RuntimeError):
 
 def _at(seconds):
     return instant(datetime.fromtimestamp(seconds, timezone.utc).isoformat())
+
+
+def escape_lark_md(value):
+    return re.sub(r"([\\*_[\]<>])", r"\\\1", value)
+
+
+def workbench_url(project, *, candidate=None, change=None, strict=False):
+    raw = os.environ.get("FEISHU_WORKBENCH_URL", "").strip()
+    if not raw:
+        return None
+    base = urlsplit(raw)
+    if base.scheme != "https" or not base.netloc:
+        if strict:
+            raise ValueError("请配置可在飞书打开的 HTTPS FEISHU_WORKBENCH_URL")
+        return None
+    params = {"tab": "governance", "workspace": project}
+    anchor = ""
+    if candidate is not None:
+        params["candidate"] = candidate
+    if change is not None:
+        params["change"] = change
+        anchor = f"feishu-change-{change}"
+    return urlunsplit((base.scheme, base.netloc, base.path or "/", urlencode(params), anchor))
 
 
 def document_id(url):
@@ -112,10 +135,10 @@ class FeishuClient:
         self._request(f"/drive/v1/files/{doc}/subscribe", query={"file_type": "docx"},
                       method="POST", token=self._token())
 
-    def reply_card(self, message_id, card):
+    def reply_card(self, message_id, card, uuid=None):
         result = self._request(f"/im/v1/messages/{message_id}/reply", method="POST",
                                body={"msg_type": "interactive", "content": encode(card),
-                                     "uuid": message_id},
+                                     "uuid": uuid or message_id},
                                token=self._token(as_bot=True))
         return (result.get("data") or {}).get("message_id")
 
@@ -124,6 +147,22 @@ class FeishuClient:
                       method="POST", body={"receive_id": owner, "msg_type": "interactive",
                                            "content": encode(card), "uuid": key},
                       token=self._token(as_bot=True))
+
+    def add_reaction(self, message_id, emoji_type="EYES"):
+        result = self._request(
+            f"/im/v1/messages/{message_id}/reactions",
+            method="POST",
+            body={"reaction_type": {"emoji_type": emoji_type}},
+            token=self._token(as_bot=True),
+        )
+        return (result.get("data") or {}).get("reaction_id")
+
+    def delete_reaction(self, message_id, reaction_id):
+        self._request(
+            f"/im/v1/messages/{message_id}/reactions/{reaction_id}",
+            method="DELETE",
+            token=self._token(as_bot=True),
+        )
 
     def discussion_messages(self, chat_id, thread_id, received_at):
         query = {"container_id_type": "thread" if thread_id else "chat",

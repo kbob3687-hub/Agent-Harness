@@ -70,3 +70,5 @@ __pycache__/
 /runs/public-doc-dev-02/*
 !/runs/public-doc-dev-02/公开文档验证.md
 !/runs/public-doc-dev-02/summary.json
+!/runs/hard-eval-01/
+!/runs/hard-eval-02/

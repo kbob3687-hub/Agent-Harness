@@ -13,7 +13,7 @@ PURPOSES = {
     "proposal": {"minutes", "chat", "case"},
 }
 LABELS = {"requirement": "现行依据", "fact": "事实记录", "proposal": "经验或提议"}
-SENTENCES = re.compile(r"[^。！？\n]+[。！？]?[^\S\n]*")
+SENTENCES = re.compile(r"[^。！？；\n]+[。！？；]?[^\S\n]*")
 MODAL = re.compile(r"严禁|禁止|不得|不允许|不可以|必须|务必|允许|可以")
 PROHIBITIONS = {"严禁", "禁止", "不得", "不允许", "不可以"}
 
@@ -53,12 +53,13 @@ def claims_for(output, candidates, question):
     return verified
 
 
-def render_claims(claims, purposes):
+def render_claims(claims, purposes, space_names=None):
     sections = defaultdict(list)
     for claim in claims:
         kind, ref, quote, date = (claim[key] for key in ("kind", "ref", "quote", "recorded_on"))
         source = ref if kind == "requirement" else f"{date} · {ref}"
-        sections[kind].append(f"「{quote}」({source})")
+        prefix = f"[{space_names[ref]}] " if space_names and ref in space_names else ""
+        sections[kind].append(f"{prefix}「{quote}」({source})")
     return "\n".join(
         f"{LABELS[kind]}\n" + ("\n".join(sections[kind]) if sections[kind] else "缺少足够依据。")
         for kind in dict.fromkeys(purposes)

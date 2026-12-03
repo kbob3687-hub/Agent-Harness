@@ -20,10 +20,18 @@ from agent_harness.feishu import (
     COMMENT, EDIT, FeishuClient, FeishuError, bind, change_for_review, classify_baseline, enqueue,
     process_next, recent_changes, stage_review,
 )
-from agent_harness.feishu_webhook import PATH, _socket_dispatcher, create_server, verify_callback
-from agent_harness.feishu_bot import UNAVAILABLE, enqueue_message, group_answer, process_message
-from agent_harness.feishu_rules import approve_from_card, send_due_cards, stage_changes
-from agent_harness.feishu_feedback import decide, feedback_action, notify_decisions, process_feedback, verify_evidence
+from agent_harness.feishu_webhook import PATH, _card_response, _socket_dispatcher, create_server, verify_callback
+from agent_harness.feishu_bot import (
+    UNAVAILABLE, _card, enqueue_message, group_answer, is_capture_command, is_help_command,
+    process_message, select_clarify_project,
+)
+from agent_harness.feishu_rules import (
+    approval_card, approve_from_card, reject_from_card, send_due_cards, stage_changes,
+)
+from agent_harness.feishu_feedback import (
+    decide, decide_from_card, feedback_action, notify_decisions, process_feedback,
+    send_owner_feedback_cards, verify_evidence,
+)
 from agent_harness.harness import Harness, execute, instant, tokens
 
 
@@ -1067,6 +1075,348 @@ class FeishuFlowTests(unittest.TestCase):
         self.assertTrue(self.drain())
         self.assertEqual(self.db.execute("SELECT count(*) FROM feishu_changes").fetchone()[0], 3)
 
+    def test_owner_feedback_card_push_backoff_and_card_decisions(self):
+        from unittest.mock import Mock
+
+        with patch.dict("os.environ", {
+            "FEISHU_GROUP_ID": "oc_test",
+            "FEISHU_GROUP_SHARED_DOCS": "Q01",
+            "FEISHU_ACTOR_OPEN_IDS": '{"q_owner":"ou_lin","dual":"ou_zhou"}',
+            "FEISHU_OPERATOR_NAMES": '{"ou_reporter":"王小二"}',
+            "FEISHU_WORKBENCH_URL": "https://demo.example/workbench/",
+            "DEEPSEEK_API_KEY": "",
+        }):
+            with self.db:
+                for mid in ("om_fb_1", "om_fb_2"):
+                    self.db.execute(
+                        """INSERT INTO feishu_bot_messages(message_id,chat_id,question,status,ready_at)
+                           VALUES(?,'oc_test',?,'sent',0)""",
+                        (mid, QUESTION),
+                    )
+                    self.db.execute("INSERT INTO feishu_answer_context VALUES(?,'Q01#kit','Q01')", (mid,))
+            for mid, corr in (("om_fb_1", "现场物料上限改成 400 元/场"), ("om_fb_2", "现场物料上限改成 499 元/场")):
+                feedback_action(
+                    self.db,
+                    "ou_reporter",
+                    {"message_id": mid, "action": "submit_rule_feedback"},
+                    {"correction": corr, "evidence": "某次会议纪要"},
+                    "oc_test",
+                )
+            process_feedback(self.harness)
+            c1, c2 = [row[0] for row in self.db.execute("SELECT candidate FROM feishu_feedback ORDER BY id")]
+
+            client = Mock()
+            client.send_review_card.side_effect = FeishuError("temporary")
+            delay = send_owner_feedback_cards(self.harness, client)
+            self.assertIsNotNone(delay)
+            self.assertEqual(client.send_review_card.call_count, 2)
+            self.assertEqual(
+                [tuple(row) for row in self.db.execute(
+                    "SELECT owner_attempts, owner_notified_at FROM feishu_feedback ORDER BY id"
+                )],
+                [(1, None), (1, None)],
+            )
+            # Backoff prevents immediate resend until owner_notify_after elapses.
+            client.send_review_card.reset_mock()
+            send_owner_feedback_cards(self.harness, client)
+            client.send_review_card.assert_not_called()
+
+            with self.db:
+                self.db.execute("UPDATE feishu_feedback SET owner_notify_after=0")
+            client.send_review_card.side_effect = None
+            self.assertIsNone(send_owner_feedback_cards(self.harness, client))
+            self.assertEqual(client.send_review_card.call_count, 2)
+            self.assertTrue(all(call.args[0] == "ou_lin" for call in client.send_review_card.call_args_list))
+            card_one = client.send_review_card.call_args_list[0].args[1]
+            self.assertEqual(card_one["header"]["template"], "orange")
+            card_json = json.dumps(card_one, ensure_ascii=False)
+            self.assertIn("王小二", card_json)
+            self.assertIn("核准并自动复验", card_json)
+            self.assertIn("去工作台编辑生效时间", card_json)
+            # Idempotent: already notified cards are not resent.
+            client.send_review_card.reset_mock()
+            send_owner_feedback_cards(self.harness, client)
+            client.send_review_card.assert_not_called()
+
+            # Non-owner and stale revision are rejected.
+            notify = Event()
+            approve_val = {"action": "decide_feishu_feedback", "candidate": c1, "revision": 0, "decision": "approve"}
+            self.assertEqual(_card_response(self.db, notify, "ou_zhou", approve_val, {}, None)["toast"]["type"], "error")
+            self.assertFalse(notify.is_set())
+            self.assertEqual(
+                decide_from_card(self.db, "ou_lin", {**approve_val, "revision": 99})["toast"]["type"],
+                "error",
+            )
+
+            # Owner approves candidate 1 via card action -> publishes, runs regression, refreshes card, sets notify.
+            approved = _card_response(self.db, notify, "ou_lin", approve_val, {}, None)
+            self.assertTrue(notify.is_set())
+            self.assertEqual(approved["toast"]["type"], "success")
+            self.assertEqual(approved["card"]["data"]["header"]["template"], "green")
+            self.assertIn("原题自动复验通过", json.dumps(approved["card"], ensure_ascii=False))
+            self.assertEqual(decide_from_card(self.db, "ou_lin", approve_val)["toast"]["type"], "info")
+
+            # Owner rejects candidate 2 via card action -> grey card and preserves 400 rule.
+            reject_val = {"action": "decide_feishu_feedback", "candidate": c2, "revision": 0, "decision": "reject"}
+            rejected = _card_response(self.db, notify, "ou_lin", reject_val, {}, None)
+            self.assertEqual(rejected["toast"]["type"], "success")
+            self.assertEqual(rejected["card"]["data"]["header"]["template"], "grey")
+            self.assertEqual(group_answer(self.harness, QUESTION)["amount"], 400)
+
+            client.send_review_card.reset_mock()
+            notify_decisions(self.harness, client)
+            self.assertEqual(client.send_review_card.call_count, 2)
+            self.assertTrue(all(call.args[0] == "ou_reporter" for call in client.send_review_card.call_args_list))
+
+    def test_clarify_project_buttons_click_resume_and_access_check(self):
+        from contextlib import nullcontext
+        from io import BytesIO
+        from unittest.mock import Mock
+        try:
+            from fastapi.testclient import TestClient
+            from agent_harness import web_api
+        except ImportError:
+            self.skipTest("需要工作台的 FastAPI 与 HTTP 测试依赖")
+
+        self.enterContext(patch.object(web_api, "DB_PATH", self.database))
+        self.enterContext(patch.dict("os.environ", {
+            "FEISHU_GROUP_ID": "oc_test",
+            "FEISHU_BOT_OPEN_ID": "ou_bot",
+            "FEISHU_GROUP_API_TOKEN": "bridge",
+            "FEISHU_GROUP_SHARED_DOCS": "Q01",
+            "FEISHU_GROUP_PROJECTS": "qinghe,songguo",
+        }))
+        api = self.enterContext(TestClient(web_api.app))
+        results = {}
+
+        def backend(request, timeout):
+            resp = api.post("/api/ask", content=request.data, headers=dict(request.header_items()))
+            self.assertEqual(resp.status_code, 200)
+            results[json.loads(request.data)["feishu_message_id"]] = resp.json()["result"]
+            return nullcontext(BytesIO(resp.content))
+
+        self.enterContext(patch("agent_harness.feishu_bot.urlopen", side_effect=backend))
+        client = Mock()
+        client.reply_card.side_effect = lambda mid, _card, _uuid=None: mid + "_bot"
+
+        self.assertTrue(enqueue_message(self.db, {"event": {
+            "sender": {"sender_type": "user", "sender_id": {"open_id": "ou_reader"}},
+            "message": {
+                "message_id": "om_clarify_btn", "chat_id": "oc_test", "chat_type": "group",
+                "message_type": "text", "content": json.dumps({"text": "@bot 现场物料采购每场最多报多少？"}),
+                "mentions": [{"key": "@bot", "id": {"open_id": "ou_bot"}}],
+            },
+        }}))
+        self.assertTrue(process_message(self.db, client))
+        clarify_card = client.reply_card.call_args.args[1]
+        self.assertEqual(clarify_card["header"]["template"], "blue")
+        actions = clarify_card["elements"][-1]["actions"]
+        self.assertEqual([a["text"]["content"] for a in actions], ["查青禾项目", "查松果项目"])
+        qinghe_btn = actions[0]["value"]
+
+        # Another user or another chat cannot trigger clarification selection.
+        self.assertEqual(select_clarify_project(self.db, "ou_other", qinghe_btn, "oc_test")["toast"]["type"], "error")
+        self.assertEqual(select_clarify_project(self.db, "ou_reader", qinghe_btn, "oc_other")["toast"]["type"], "error")
+
+        # Original asker clicks "查青禾项目" -> queued immediately and card updated in place.
+        notify = Event()
+        clicked = _card_response(self.db, notify, "ou_reader", qinghe_btn, {}, "oc_test")
+        self.assertTrue(notify.is_set())
+        self.assertEqual(clicked["toast"]["type"], "success")
+        self.assertIn("青禾", json.dumps(clicked["card"], ensure_ascii=False))
+        # Double-click while queued returns info toast without inserting duplicate.
+        self.assertEqual(select_clarify_project(self.db, "ou_reader", qinghe_btn, "oc_test")["toast"]["type"], "info")
+
+        client.reply_card.reset_mock()
+        self.assertTrue(process_message(self.db, client))
+        # Synthetic message replies to original om_clarify_btn with unique cb_ uuid.
+        target_mid, answer_card, reply_uuid = client.reply_card.call_args.args
+        self.assertEqual(target_mid, "om_clarify_btn")
+        self.assertTrue(reply_uuid.startswith("cb_"))
+        self.assertIn("**300 元/场**", answer_card["elements"][1]["text"]["content"])
+        self.assertEqual(results[reply_uuid]["continued_from"], "om_clarify_btn")
+        # Already consumed clarification returns info toast on late button click.
+        self.assertEqual(select_clarify_project(self.db, "ou_reader", qinghe_btn, "oc_test")["toast"]["type"], "info")
+
+        # If project access is revoked before worker runs, answer denies cleanly without leaking.
+        self.assertTrue(enqueue_message(self.db, {"event": {
+            "sender": {"sender_type": "user", "sender_id": {"open_id": "ou_reader"}},
+            "message": {
+                "message_id": "om_revoked_btn", "chat_id": "oc_test", "chat_type": "group",
+                "message_type": "text", "content": json.dumps({"text": "@bot 物料采购每场报多少？"}),
+                "mentions": [{"key": "@bot", "id": {"open_id": "ou_bot"}}],
+            },
+        }}))
+        self.assertTrue(process_message(self.db, client))
+        revoked_btn = client.reply_card.call_args.args[1]["elements"][-1]["actions"][0]["value"]
+        self.assertEqual(select_clarify_project(self.db, "ou_reader", revoked_btn, "oc_test")["toast"]["type"], "success")
+        with patch.dict("os.environ", {"FEISHU_GROUP_PROJECTS": "songguo"}):
+            self.assertTrue(process_message(self.db, client))
+        last_uuid = client.reply_card.call_args.args[2]
+        self.assertIn("未授权", results[last_uuid]["answer"])
+        self.assertEqual(results[last_uuid]["citations"], [])
+
+    def test_help_card_empty_mention_and_reactions(self):
+        from unittest.mock import Mock
+
+        self.assertTrue(is_help_command(""))
+        self.assertTrue(is_help_command("怎么用？"))
+        self.assertFalse(is_help_command("青禾物料上限怎么算？"))
+        self.assertFalse(is_capture_command("上次例会总结了什么规则？"))
+
+        with patch.dict("os.environ", {"FEISHU_GROUP_ID": "oc_test", "FEISHU_BOT_OPEN_ID": "ou_bot"}):
+            empty_mention = {"event": {
+                "sender": {"sender_type": "user", "sender_id": {"open_id": "ou_reader"}},
+                "message": {
+                    "message_id": "om_empty", "chat_id": "oc_test", "chat_type": "group",
+                    "message_type": "text", "content": json.dumps({"text": "@_bot   "}),
+                    "mentions": [{"key": "@_bot", "id": {"open_id": "ou_bot"}}],
+                },
+            }}
+            self.assertTrue(enqueue_message(self.db, empty_mention))
+            client = Mock()
+            client.add_reaction.return_value = "rx_eyes_1"
+            client.reply_card.return_value = "om_help_reply"
+            with patch("agent_harness.feishu_bot._ask_backend") as ask:
+                self.assertTrue(process_message(self.db, client))
+            ask.assert_not_called()
+            client.add_reaction.assert_any_call("om_empty", "EYES")
+            client.delete_reaction.assert_called_once_with("om_empty", "rx_eyes_1")
+            client.add_reaction.assert_any_call("om_empty", "DONE")
+            card = client.reply_card.call_args.args[1]
+            self.assertEqual(card["header"]["template"], "blue")
+            self.assertIn("使用指南", card["header"]["title"]["content"])
+
+            # Reaction failure must not block answering.
+            client.reset_mock()
+            client.add_reaction.side_effect = FeishuError("reaction denied")
+            help_msg = {"event": {
+                "sender": {"sender_type": "user", "sender_id": {"open_id": "ou_reader"}},
+                "message": {
+                    "message_id": "om_help_2", "chat_id": "oc_test", "chat_type": "group",
+                    "message_type": "text", "content": json.dumps({"text": "@_bot 帮助！"}),
+                    "mentions": [{"key": "@_bot", "id": {"open_id": "ou_bot"}}],
+                },
+            }}
+            self.assertTrue(enqueue_message(self.db, help_msg))
+            with patch("agent_harness.feishu_bot._ask_backend") as ask:
+                self.assertTrue(process_message(self.db, client))
+            ask.assert_not_called()
+            client.reply_card.assert_called_once()
+            client.delete_reaction.assert_not_called()
+
+    def test_conflict_card_layout_and_citation_excerpt_truncation(self):
+        from unittest.mock import Mock
+
+        conflict_payload = dict(
+            status="conflict",
+            topic_ref="Y01#print",
+            answer="发现同级冲突：Y01#print 为 35 元/单，Y05#print 为 55 元/单。",
+            citations=["Y01#print", "Y05#print"],
+            conflict_refs=["Y01#print", "Y05#print"],
+        )
+        conflict_model = Mock()
+        conflict_model.structured_claims = True
+        conflict_model.generate.return_value = (conflict_payload, None)
+        conflict_model.next_turn.return_value = (conflict_payload, [], None)
+        self.harness.model = conflict_model
+        with patch.dict("os.environ", {"FEISHU_GROUP_PROJECTS": "yunfan", "FEISHU_GROUP_SHARED_DOCS": "Y01,Y05"}):
+            result = group_answer(self.harness, "云帆城区自提印刷加急取件按多少报？")
+        self.assertTrue(result["ticket"])
+        self.assertEqual(result["owner"], "周予")
+        self.assertEqual(len(result["conflict_clauses"]), 2)
+        card = _card(result, "om_conflict")
+        self.assertEqual(card["header"]["template"], "red")
+        self.assertIn("规则冲突待确认", card["header"]["title"]["content"])
+        self.assertIn(f"#{result['ticket']}", card["elements"][0]["text"]["content"])
+        self.assertIn("周予", card["elements"][0]["text"]["content"])
+        serialized = json.dumps(card, ensure_ascii=False)
+        self.assertIn("冲突条款", serialized)
+        self.assertNotIn("Y01#print", serialized)
+        self.assertNotIn("Y05#print", serialized)
+
+        # Long citation body is truncated on regular answers, while reference_only keeps longer excerpts.
+        long_body = "现场物料报销细则说明：" + ("甲" * 260)
+        base = dict(
+            answer="上限为 300 元/场。",
+            amount=300,
+            unit="场",
+            as_of="2026-11-22T10:00:00+08:00",
+            project="青禾",
+            workspace="qinghe",
+            citations=[dict(
+                title="长规则文档",
+                url=None,
+                body=long_body,
+                starts="2026-11-01T00:00:00+08:00",
+                ends=None,
+                paragraph=1,
+                source_label="正式规则",
+                source_weight=4,
+            )],
+            pending=[],
+        )
+        regular_card = _card(base)
+        self.assertIn("…", regular_card["elements"][2]["text"]["content"])
+        self.assertLess(len(regular_card["elements"][2]["text"]["content"]), 240)
+        ref_card = _card({**base, "reference_only": True, "amount": None, "unit": None})
+        self.assertIn("甲" * 240, ref_card["elements"][2]["text"]["content"])
+
+    def test_rule_card_ignore_clears_group_warning_and_blocks_non_owner(self):
+        from unittest.mock import Mock
+
+        self.client.edit()
+        self.assertTrue(enqueue(self.db, event("edit-ignore")))
+        self.assertTrue(self.drain())
+        stage_changes(self.harness)
+        cards = Mock()
+        with patch.dict("os.environ", {
+            "FEISHU_ACTOR_OPEN_IDS": '{"q_owner":"ou_lin","dual":"ou_zhou"}',
+            "FEISHU_GROUP_SHARED_DOCS": "Q01,docx:qinghe_doc",
+            "FEISHU_WORKBENCH_URL": "https://demo.example/workbench/",
+        }):
+            send_due_cards(self.harness, cards)
+            kit_card = next(
+                call.args[1]
+                for call in cards.send_review_card.call_args_list
+                if "360" in call.args[1]["elements"][0]["text"]["content"]
+            )
+            actions = kit_card["elements"][-1]["actions"]
+            self.assertEqual(actions[0]["value"]["action"], "approve_feishu_rule")
+            self.assertEqual(actions[1]["value"]["action"], "reject_feishu_rule")
+            self.assertEqual(actions[2]["text"]["content"], "去工作台设定生效时间")
+            ignore_val = actions[1]["value"]
+
+            # Non-owner cannot ignore the change.
+            self.assertEqual(reject_from_card(self.db, "ou_zhou", ignore_val)["toast"]["type"], "error")
+            self.assertTrue(group_answer(self.harness, QUESTION)["pending"])
+
+            # Owner ignores the change -> grey card, rejected candidate, no more group warning.
+            notify = Event()
+            res = _card_response(self.db, notify, "ou_lin", ignore_val, {}, None)
+            self.assertEqual(res["toast"]["type"], "success")
+            self.assertEqual(res["card"]["data"]["header"]["template"], "grey")
+            self.assertIn("已忽略", res["card"]["data"]["header"]["title"]["content"])
+            self.assertEqual(
+                self.db.execute("SELECT state FROM raw_candidates WHERE id=?", (ignore_val["candidate"],)).fetchone()[0],
+                "rejected",
+            )
+            self.assertEqual(reject_from_card(self.db, "ou_lin", ignore_val)["toast"]["type"], "info")
+            after = group_answer(self.harness, QUESTION)
+            self.assertEqual(after["pending"], [])
+            self.assertNotIn("待负责人核准", json.dumps(_card(after), ensure_ascii=False))
+
+            # Published rule cannot be ignored afterwards.
+            other_card = next(
+                call.args[1]
+                for call in cards.send_review_card.call_args_list
+                if "新增段落" in call.args[1]["elements"][0]["text"]["content"]
+            )
+            pub_approve = other_card["elements"][-1]["actions"][0]["value"]
+            pub_ignore = other_card["elements"][-1]["actions"][1]["value"]
+            self.assertEqual(approve_from_card(self.db, "ou_lin", pub_approve)["toast"]["type"], "success")
+            self.assertEqual(reject_from_card(self.db, "ou_lin", pub_ignore)["toast"]["type"], "error")
+
 
 class FeishuClientTests(unittest.TestCase):
     def test_feishu_read_retries_transport_failure_without_retrying_mutations(self):
@@ -1146,6 +1496,29 @@ class FeishuClientTests(unittest.TestCase):
             verify_callback(raw, headers, "wrong", key, "cli_test")
         with self.assertRaises(PermissionError):
             verify_callback(raw, dict(headers, **{"X-Lark-Signature": "wrong"}), "secret", key)
+
+    def test_reply_card_custom_uuid_and_reactions(self):
+        client = FeishuClient("app_id", "app_secret")
+        requests = []
+
+        def fake_request(path, *, query=None, method="GET", body=None, token=None):
+            requests.append((method, path, body, token))
+            if path.endswith("/reactions"):
+                return {"code": 0, "data": {"reaction_id": "rx_demo"}}
+            return {"code": 0, "data": {"message_id": "om_reply"}}
+
+        with patch.object(client, "_token", return_value="bot-token"), \
+             patch.object(client, "_request", side_effect=fake_request):
+            self.assertEqual(client.reply_card("om_1", {"header": {}}), "om_reply")
+            self.assertEqual(client.reply_card("om_1", {"header": {}}, uuid="cb_123"), "om_reply")
+            self.assertEqual(client.add_reaction("om_1", "EYES"), "rx_demo")
+            client.delete_reaction("om_1", "rx_demo")
+
+        self.assertEqual(requests[0][2]["uuid"], "om_1")
+        self.assertEqual(requests[1][2]["uuid"], "cb_123")
+        self.assertEqual((requests[2][0], requests[2][1], requests[2][2]),
+                         ("POST", "/im/v1/messages/om_1/reactions", {"reaction_type": {"emoji_type": "EYES"}}))
+        self.assertEqual((requests[3][0], requests[3][1]), ("DELETE", "/im/v1/messages/om_1/reactions/rx_demo"))
 
 
 if __name__ == "__main__":

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timedelta
 import hashlib
 import hmac
 import json
@@ -44,6 +44,7 @@ EVAL_ARCHIVES = {
     "dev_v1": "dev-deepseek-v1-full",
     "dev_v2": "dev-deepseek-v2-full",
     "early_holdout": "holdout-deepseek-01",
+    "hard_eval": "hard-eval-02",
 }
 
 SAMPLE_ARTIFACT_MAP = {
@@ -96,7 +97,7 @@ DEMO_PRESETS = [
         "actor": "dual",
         "workspace": "qinghe",
         "as_of": "2026-11-22T10:00:00+08:00",
-        "question": "青禾活动打车电子回执丢了，用打车软件截图能代替报销吗？",
+        "question": "青禾活动报销的电子回执丢了，可以用截图代替吗？",
     },
     {
         "id": "kit_rule_switch",
@@ -121,7 +122,10 @@ DEMO_PRESETS = [
 
 _EMBEDDER: BgeEmbedder | None = None
 _INIT_LOCK = Lock()
-MODES = {"template", "subsidy_demo", "auto", "tool_agent", "hybrid", "harness", "scoped_bm25", "rag", "bare"}
+MODES = {
+    "template", "subsidy_demo", "auto", "tool_agent", "hybrid", "harness",
+    "scoped_bm25", "scoped_rag", "flat_rag", "rag", "bare",
+}
 
 
 def _get_embedder() -> BgeEmbedder:
@@ -352,13 +356,19 @@ class PublishCandidateRequest(BaseModel):
     revision: int
 
 
+class RollbackCandidateRequest(BaseModel):
+    actor: str
+    candidate: int
+    effective_from: str | None = None
+
+
 class CompareRequest(BaseModel):
     actor: str = "dual"
     workspace: str = "qinghe"
     as_of: str = "2026-11-22T10:00:00+08:00"
     question: str
     release: str | None = None
-    modes: list[str] = Field(default_factory=lambda: ["bare", "rag", "auto"], min_length=1, max_length=7)
+    modes: list[str] = Field(default_factory=lambda: ["bare", "rag", "auto"], min_length=1, max_length=9)
 
 
 async def _bind_request_actor(request: Request):
@@ -390,7 +400,13 @@ async def _bind_request_actor(request: Request):
         except ValueError as exc:
             raise HTTPException(400, "请求正文必须为 JSON 对象。") from exc
         expected = body.get("actor") if isinstance(body, dict) else None
-    elif request.url.path in {"/api/knowledge", "/api/tickets", "/api/review/candidates", "/api/feishu/changes"}:
+    elif request.url.path in {
+        "/api/knowledge",
+        "/api/tickets",
+        "/api/review/candidates",
+        "/api/feishu/changes",
+        "/api/governance/health",
+    }:
         expected = request.query_params.get("actor")
     else:
         expected = actor
@@ -485,6 +501,11 @@ def _run_ask(req: AskRequest, api_key: str | None, *, on_trace=None):
                     h.model = model
                     if hybrid_mode or mode == "auto":
                         h.embedder = _get_embedder()
+                    elif mode in ("flat_rag", "scoped_rag"):
+                        try:
+                            h.embedder = _get_embedder()
+                        except ValueError:
+                            h.embedder = None
                     trace = execute(db, h, "ask", mode=mode, **ask_params)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -495,10 +516,14 @@ def _run_ask(req: AskRequest, api_key: str | None, *, on_trace=None):
             for ref in result.get(extra_key) or []:
                 if ref not in citations:
                     citations.append(ref)
+        spaces = result.get("spaces") or ([result["space"]] if result.get("space") else [])
         resolved = _enrich_citations(
             citations, h, db, req.actor, result.get("release") or req.release or None,
-            None if mode in {"bare", "rag"} else result.get("space"),
+            None if (mode in {"bare", "rag", "flat_rag"} or len(spaces) > 1) else result.get("space"),
         )
+        if len(spaces) > 1:
+            allowed_spaces = set(spaces) | {"team"}
+            resolved = [item for item in resolved if item["space"] in allowed_spaces]
         model_inputs = [e for e in trace["events"] if e["step"] == "model_input"]
         sent = list(dict.fromkeys(
             ref for event in model_inputs for ref in event.get("evidence_ids", [])
@@ -506,7 +531,17 @@ def _run_ask(req: AskRequest, api_key: str | None, *, on_trace=None):
         project = req.workspace or result.get("space")
         snapshot_seq = h._release(result.get("release") or req.release or None)["seq"] if sent else 0
         readable = _visible_refs(sent, h, req.actor, snapshot_seq)
-        scoped = _visible_refs(sent, h, req.actor, snapshot_seq, project) if project else set()
+        if len(spaces) > 1:
+            scoped = set().union(
+                *(_visible_refs(sent, h, req.actor, snapshot_seq, sp) for sp in spaces)
+            )
+            has_scope = True
+        elif project:
+            scoped = _visible_refs(sent, h, req.actor, snapshot_seq, project)
+            has_scope = True
+        else:
+            scoped = set()
+            has_scope = False
         return {
             "run_id": trace["run_id"],
             "request": trace["request"],
@@ -517,7 +552,7 @@ def _run_ask(req: AskRequest, api_key: str | None, *, on_trace=None):
                 "calls": len(model_inputs),
                 "sent": len(sent),
                 "unreadable": len(set(sent) - readable),
-                "outside_project": len(readable - scoped) if project else None,
+                "outside_project": len(readable - scoped) if has_scope else None,
             },
         }
 
@@ -695,64 +730,166 @@ def post_publish(req: PublishTicketRequest):
         }
 
 
+def _knowledge_items(
+    h: Harness,
+    db: sqlite3.Connection,
+    actor: str,
+    as_of: str | None,
+    release: str | None,
+    workspace: str | None,
+):
+    snap = dict(h._release(release or None))
+    at = instant(as_of or datetime.now(TZ).isoformat())
+    scope, params = h._readable(actor, snap["seq"], workspace)
+    readable = db.execute(
+        """SELECT c.ref, c.doc, c.family, c.body, c.amount, c.starts, coalesce(w.replaces,c.replaces) AS replaces,
+                  d.space, d.source_type, d.visibility, d.recorded_on, r.name as release_name,
+                  w.starts as win_starts, w.ends as win_ends
+           FROM chunks c
+           JOIN docs d ON d.id = c.doc
+           JOIN releases r ON r.seq = d.release_seq
+           LEFT JOIN rule_windows w ON w.ref = c.ref
+           """ + scope + " ORDER BY d.space, c.family, c.id",
+        params,
+    ).fetchall()
+    readable_refs = {row["ref"] for row in readable}
+    retired = {row["ref"]: row["reason"] for row in db.execute(
+        "SELECT ref,reason FROM knowledge_retirements WHERE release_seq<=? AND effective_from<=? ORDER BY release_seq",
+        (snap["seq"], at),
+    ) if row["ref"] in readable_refs}
+    superseded_refs = {
+        row["replaces"] for row in readable if row["replaces"]
+        and row["source_type"] in {"sop", "policy"}
+        and (row["win_starts"] or row["starts"] or "") <= at
+    }
+    items = []
+    for row in readable:
+        starts = row["win_starts"] or row["starts"]
+        ends = row["win_ends"]
+        if row["ref"] in retired:
+            state = "withdrawn" if retired[row["ref"]] in ("withdraw", "rollback") else "superseded"
+        elif row["source_type"] not in ("sop", "policy"):
+            state = "proposal"
+        elif row["ref"] in superseded_refs:
+            state = "superseded"
+        elif starts and at < starts:
+            state = "upcoming"
+        elif ends and at >= ends:
+            state = "expired"
+        else:
+            state = "active"
+        items.append(
+            {
+                **dict(row),
+                **source_authority(row["source_type"]),
+                "replaces": row["replaces"] if row["replaces"] in readable_refs else None,
+                "title": h.doc_title(row["doc"]),
+                "space_name": h.m["spaces"].get(row["space"], {}).get("name", row["space"]),
+                "state": state,
+            }
+        )
+    return snap, at, items
+
+
 @app.get("/api/knowledge")
 def get_knowledge(actor: str = "dual", as_of: str | None = None, release: str | None = None,
                   workspace: str | None = None):
     with closing(_ensure_db()) as db:
         h = Harness(db)
         try:
-            snap = dict(h._release(release or None))
-            at = instant(as_of or datetime.now(TZ).isoformat())
+            snap, at, items = _knowledge_items(h, db, actor, as_of, release, workspace)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        scope, params = h._readable(actor, snap["seq"], workspace)
-        readable = db.execute(
-            """SELECT c.ref, c.doc, c.family, c.body, c.amount, c.starts, coalesce(w.replaces,c.replaces) AS replaces,
-                      d.space, d.source_type, d.visibility, d.recorded_on, r.name as release_name,
-                      w.starts as win_starts, w.ends as win_ends
-               FROM chunks c
-               JOIN docs d ON d.id = c.doc
-               JOIN releases r ON r.seq = d.release_seq
-               LEFT JOIN rule_windows w ON w.ref = c.ref
-               """ + scope + " ORDER BY d.space, c.family, c.id",
-            params,
-        ).fetchall()
-        readable_refs = {row["ref"] for row in readable}
-        retired = {row["ref"]: row["reason"] for row in db.execute(
-            "SELECT ref,reason FROM knowledge_retirements WHERE release_seq<=? AND effective_from<=? ORDER BY release_seq",
-            (snap["seq"], at),
-        ) if row["ref"] in readable_refs}
-        superseded_refs = {
-            row["replaces"] for row in readable if row["replaces"]
-            and row["source_type"] in {"sop", "policy"}
-            and (row["win_starts"] or row["starts"] or "") <= at
-        }
-        items = []
-        for row in readable:
-            starts = row["win_starts"] or row["starts"]
-            ends = row["win_ends"]
-            if row["ref"] in retired:
-                state = "withdrawn" if retired[row["ref"]] == "withdraw" else "superseded"
-            elif row["source_type"] not in ("sop", "policy"):
-                state = "proposal"
-            elif row["ref"] in superseded_refs:
-                state = "superseded"
-            elif starts and at < starts:
-                state = "upcoming"
-            elif ends and at >= ends:
-                state = "expired"
-            else:
-                state = "active"
-            items.append(
-                {
-                    **dict(row),
-                    "replaces": row["replaces"] if row["replaces"] in readable_refs else None,
-                    "title": h.doc_title(row["doc"]),
-                    "space_name": h.m["spaces"].get(row["space"], {}).get("name", row["space"]),
-                    "state": state,
-                }
-            )
         return {"release": snap, "as_of": at, "items": items}
+
+
+@app.get("/api/governance/health")
+def get_governance_health(actor: str = "dual", workspace: str = "qinghe",
+                          as_of: str | None = None, release: str | None = None):
+    with closing(_ensure_db()) as db:
+        h = Harness(db)
+        actor_info = h.m["actors"].get(actor, {})
+        members = set(actor_info.get("member", []))
+        owners = set(actor_info.get("owner", []))
+        if workspace not in members or workspace not in h.m["spaces"]:
+            raise HTTPException(status_code=403, detail="当前身份没有该项目的访问权限。")
+        is_owner = workspace in owners
+        try:
+            snap, at, items = _knowledge_items(h, db, actor, as_of, release, workspace)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        active = [item for item in items if item["state"] == "active"]
+        soon_cutoff = (datetime.fromisoformat(at) + timedelta(days=7)).isoformat(timespec="microseconds")
+        expiring_soon = [
+            {"ref": item["ref"], "title": item["title"], "ends": item["win_ends"]}
+            for item in active if item["win_ends"] and at < item["win_ends"] <= soon_cutoff
+        ]
+        ticket_counts = {"conflict": 0, "supplement": 0, "outdated": 0, "change_request": 0}
+        for row in db.execute("SELECT id,kind FROM tickets WHERE space=? AND status='open'", (workspace,)):
+            kind = row["kind"]
+            if kind == "outdated" and not is_owner:
+                continue
+            if kind != "outdated":
+                refs = [
+                    entry["ref"] for entry in db.execute(
+                        "SELECT ref FROM ticket_evidence WHERE ticket=?", (row["id"],)
+                    )
+                ]
+                if refs and len(_visible_refs(refs, h, actor, snap["seq"], workspace)) != len(refs):
+                    continue
+            bucket = "conflict" if kind == "confirm" else kind
+            if bucket in ticket_counts:
+                ticket_counts[bucket] += 1
+
+        pending_candidates = 0
+        for row in db.execute(
+            "SELECT extraction FROM raw_candidates WHERE space=? AND state IN ('pending','approved')",
+            (workspace,),
+        ):
+            if not is_owner and json.loads(row["extraction"]).get("signal") == "user_feedback":
+                continue
+            pending_candidates += 1
+
+        run_total = escalated = 0
+        durations, token_counts = [], []
+        for row in db.execute("SELECT data FROM runs WHERE operation='ask' ORDER BY rowid DESC LIMIT 200"):
+            payload = json.loads(row["data"])
+            req = payload.get("request", {})
+            res = payload.get("result", {})
+            if res.get("space") != workspace and req.get("workspace") != workspace:
+                continue
+            run_total += 1
+            if res.get("status") in ("conflict", "need_evidence", "clarify", "missing") or res.get("ticket"):
+                escalated += 1
+            events = payload.get("events") or []
+            if events and isinstance(events[-1].get("elapsed_ms"), (int, float)):
+                durations.append(events[-1]["elapsed_ms"])
+            tokens_used = sum(
+                (event.get("usage") or {}).get("total_tokens", 0)
+                for event in events if event.get("step") == "model_output"
+            )
+            if tokens_used:
+                token_counts.append(tokens_used)
+
+        return {
+            "workspace": workspace,
+            "as_of": at,
+            "release": snap,
+            "active_rules": len(active),
+            "team_rules": sum(1 for item in active if item["space"] == "team"),
+            "project_rules": sum(1 for item in active if item["space"] == workspace),
+            "upcoming_rules": sum(1 for item in items if item["state"] == "upcoming"),
+            "expiring_soon": expiring_soon,
+            "open_tickets": {"total": sum(ticket_counts.values()), **ticket_counts},
+            "pending_candidates": pending_candidates,
+            "recent_runs": {
+                "total": run_total,
+                "escalated": escalated,
+                "avg_ms": round(sum(durations) / len(durations), 1) if durations else 0,
+                "avg_tokens": round(sum(token_counts) / len(token_counts)) if token_counts else 0,
+            },
+        }
 
 
 @app.get("/api/review/samples")
@@ -828,6 +965,11 @@ def get_review_candidates(actor: str = "dual", workspace: str | None = None):
         if result.get("status") == "deny":
             return {"candidates": [], "status": "deny"}
         owners = set(h.m["actors"].get(actor, {}).get("owner", []))
+        rolled_back_refs = {
+            row["ref"] for row in db.execute(
+                "SELECT ref FROM knowledge_retirements WHERE reason='rollback'"
+            )
+        }
         candidates = []
         for item in result.get("candidates", []):
             full_text = _review_source_text(
@@ -838,6 +980,7 @@ def get_review_candidates(actor: str = "dual", workspace: str | None = None):
                     **item,
                     "space_name": h.m["spaces"].get(item["space"], {}).get("name", item["space"]),
                     "is_owner": item["space"] in owners,
+                    "rolled_back": bool(item.get("published_ref") and item["published_ref"] in rolled_back_refs),
                     "full_text": full_text,
                 }
             )
@@ -951,6 +1094,26 @@ def post_review_publish(req: PublishCandidateRequest):
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"run_id": trace["run_id"], "result": trace["result"], "events": trace["events"]}
+
+
+@app.post("/api/review/rollback")
+def post_review_rollback(req: RollbackCandidateRequest):
+    with closing(_ensure_db()) as db:
+        h = Harness(db)
+        try:
+            trace = execute(
+                db,
+                h,
+                "review_rollback",
+                actor=req.actor,
+                candidate=req.candidate,
+                effective_from=req.effective_from or None,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if trace["result"].get("status") == "deny":
+            raise HTTPException(status_code=403, detail=trace["result"].get("answer", "当前没有该项目操作权限。"))
         return {"run_id": trace["run_id"], "result": trace["result"], "events": trace["events"]}
 
 

@@ -5,7 +5,8 @@ export const families: Record<string, string> = {
 
 export const modeNames: Record<string, string> = {
   template: '补贴离线演示', auto: '自动路由', tool_agent: '多步追证',
-  hybrid: '混合检索', scoped_bm25: '限域 BM25', rag: '普通 RAG', bare: '裸模型',
+  hybrid: '混合检索', scoped_bm25: '限域 BM25', scoped_rag: '限域公平 RAG',
+  flat_rag: '扁平 RAG', rag: '普通 RAG', bare: '裸模型',
 }
 
 export const blindModes = ['bare', 'rag', 'scoped_bm25', 'hybrid'] as const

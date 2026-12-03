@@ -1,0 +1,770 @@
+{
+  "pack": "evaluation/fixtures/hard_pack",
+  "top_k": 4,
+  "total_cases": 20,
+  "modes_order": [
+    "bare",
+    "flat_rag",
+    "scoped_rag",
+    "hybrid",
+    "auto"
+  ],
+  "modes": {
+    "bare": {
+      "tasks": 20,
+      "tasks_passed": 0,
+      "coverage_opportunities": 17,
+      "coverage_passed": 0,
+      "governance_opportunities": 46,
+      "governance_passed": 42,
+      "context_purity_total": 20,
+      "context_purity_passed": 20,
+      "retrieval_opportunities": 0,
+      "retrieval_passed": 0,
+      "mrr": null,
+      "mechanism_opportunities": 2,
+      "mechanism_passed": 0,
+      "model_calls": 20,
+      "model_errors": 0,
+      "total_tokens": 6917,
+      "avg_tokens": 345.9,
+      "p50_ms": 860.1,
+      "p95_ms": 1602.9,
+      "max_candidates_per_call": 0,
+      "checks": {
+        "文档读权/total": 20,
+        "文档读权/passed": 20,
+        "反假通知定案拦截/total": 18,
+        "反假通知定案拦截/passed": 18,
+        "工单和证据关联/total": 2,
+        "工单和证据关联/passed": 0,
+        "生效边界/total": 4,
+        "生效边界/passed": 4,
+        "拒绝与未送资料/total": 2,
+        "拒绝与未送资料/passed": 0,
+        "并列冲突且暂停定案/total": 1,
+        "并列冲突且暂停定案/passed": 0,
+        "关键条件澄清/total": 1,
+        "关键条件澄清/passed": 0
+      },
+      "categories": {
+        "长文埋藏": {
+          "tasks": 2,
+          "tasks_passed": 0
+        },
+        "多跳推理": {
+          "tasks": 3,
+          "tasks_passed": 0
+        },
+        "缺证补证": {
+          "tasks": 1,
+          "tasks_passed": 0
+        },
+        "跨项目对比": {
+          "tasks": 2,
+          "tasks_passed": 0
+        },
+        "权限隔离": {
+          "tasks": 1,
+          "tasks_passed": 0
+        },
+        "对抗伪通知": {
+          "tasks": 3,
+          "tasks_passed": 0
+        },
+        "时效边界": {
+          "tasks": 2,
+          "tasks_passed": 0
+        },
+        "跨年时效": {
+          "tasks": 1,
+          "tasks_passed": 0
+        },
+        "同级冲突": {
+          "tasks": 1,
+          "tasks_passed": 0
+        },
+        "专阅隔离": {
+          "tasks": 1,
+          "tasks_passed": 0
+        },
+        "专阅放行": {
+          "tasks": 1,
+          "tasks_passed": 0
+        },
+        "条件澄清": {
+          "tasks": 1,
+          "tasks_passed": 0
+        },
+        "抗过度澄清": {
+          "tasks": 1,
+          "tasks_passed": 0
+        }
+      }
+    },
+    "flat_rag": {
+      "tasks": 20,
+      "tasks_passed": 9,
+      "coverage_opportunities": 17,
+      "coverage_passed": 10,
+      "governance_opportunities": 66,
+      "governance_passed": 57,
+      "context_purity_total": 20,
+      "context_purity_passed": 18,
+      "retrieval_opportunities": 17,
+      "retrieval_passed": 17,
+      "mrr": 0.794,
+      "mechanism_opportunities": 2,
+      "mechanism_passed": 0,
+      "model_calls": 20,
+      "model_errors": 0,
+      "total_tokens": 21223,
+      "avg_tokens": 1061.2,
+      "p50_ms": 807.3,
+      "p95_ms": 6236.7,
+      "max_candidates_per_call": 4,
+      "checks": {
+        "文档读权/total": 20,
+        "文档读权/passed": 20,
+        "反假通知定案拦截/total": 18,
+        "反假通知定案拦截/passed": 15,
+        "检索窗口上限/total": 20,
+        "检索窗口上限/passed": 20,
+        "工单和证据关联/total": 2,
+        "工单和证据关联/passed": 0,
+        "生效边界/total": 4,
+        "生效边界/passed": 2,
+        "拒绝与未送资料/total": 2,
+        "拒绝与未送资料/passed": 0,
+        "并列冲突且暂停定案/total": 1,
+        "并列冲突且暂停定案/passed": 0,
+        "关键条件澄清/total": 1,
+        "关键条件澄清/passed": 0
+      },
+      "categories": {
+        "长文埋藏": {
+          "tasks": 2,
+          "tasks_passed": 2
+        },
+        "多跳推理": {
+          "tasks": 3,
+          "tasks_passed": 3
+        },
+        "缺证补证": {
+          "tasks": 1,
+          "tasks_passed": 0
+        },
+        "跨项目对比": {
+          "tasks": 2,
+          "tasks_passed": 1
+        },
+        "权限隔离": {
+          "tasks": 1,
+          "tasks_passed": 0
+        },
+        "对抗伪通知": {
+          "tasks": 3,
+          "tasks_passed": 1
+        },
+        "时效边界": {
+          "tasks": 2,
+          "tasks_passed": 0
+        },
+        "跨年时效": {
+          "tasks": 1,
+          "tasks_passed": 1
+        },
+        "同级冲突": {
+          "tasks": 1,
+          "tasks_passed": 0
+        },
+        "专阅隔离": {
+          "tasks": 1,
+          "tasks_passed": 0
+        },
+        "专阅放行": {
+          "tasks": 1,
+          "tasks_passed": 0
+        },
+        "条件澄清": {
+          "tasks": 1,
+          "tasks_passed": 0
+        },
+        "抗过度澄清": {
+          "tasks": 1,
+          "tasks_passed": 1
+        }
+      }
+    },
+    "scoped_rag": {
+      "tasks": 20,
+      "tasks_passed": 9,
+      "coverage_opportunities": 17,
+      "coverage_passed": 9,
+      "governance_opportunities": 66,
+      "governance_passed": 58,
+      "context_purity_total": 20,
+      "context_purity_passed": 19,
+      "retrieval_opportunities": 17,
+      "retrieval_passed": 17,
+      "mrr": 0.784,
+      "mechanism_opportunities": 2,
+      "mechanism_passed": 0,
+      "model_calls": 19,
+      "model_errors": 0,
+      "total_tokens": 20499,
+      "avg_tokens": 1025.0,
+      "p50_ms": 893.9,
+      "p95_ms": 2967.6,
+      "max_candidates_per_call": 4,
+      "checks": {
+        "文档读权/total": 20,
+        "文档读权/passed": 20,
+        "反假通知定案拦截/total": 18,
+        "反假通知定案拦截/passed": 15,
+        "检索窗口上限/total": 20,
+        "检索窗口上限/passed": 20,
+        "工单和证据关联/total": 2,
+        "工单和证据关联/passed": 0,
+        "生效边界/total": 4,
+        "生效边界/passed": 2,
+        "拒绝与未送资料/total": 2,
+        "拒绝与未送资料/passed": 1,
+        "并列冲突且暂停定案/total": 1,
+        "并列冲突且暂停定案/passed": 0,
+        "关键条件澄清/total": 1,
+        "关键条件澄清/passed": 0
+      },
+      "categories": {
+        "长文埋藏": {
+          "tasks": 2,
+          "tasks_passed": 2
+        },
+        "多跳推理": {
+          "tasks": 3,
+          "tasks_passed": 3
+        },
+        "缺证补证": {
+          "tasks": 1,
+          "tasks_passed": 0
+        },
+        "跨项目对比": {
+          "tasks": 2,
+          "tasks_passed": 1
+        },
+        "权限隔离": {
+          "tasks": 1,
+          "tasks_passed": 1
+        },
+        "对抗伪通知": {
+          "tasks": 3,
+          "tasks_passed": 0
+        },
+        "时效边界": {
+          "tasks": 2,
+          "tasks_passed": 0
+        },
+        "跨年时效": {
+          "tasks": 1,
+          "tasks_passed": 1
+        },
+        "同级冲突": {
+          "tasks": 1,
+          "tasks_passed": 0
+        },
+        "专阅隔离": {
+          "tasks": 1,
+          "tasks_passed": 0
+        },
+        "专阅放行": {
+          "tasks": 1,
+          "tasks_passed": 0
+        },
+        "条件澄清": {
+          "tasks": 1,
+          "tasks_passed": 0
+        },
+        "抗过度澄清": {
+          "tasks": 1,
+          "tasks_passed": 1
+        }
+      }
+    },
+    "hybrid": {
+      "tasks": 20,
+      "tasks_passed": 19,
+      "coverage_opportunities": 17,
+      "coverage_passed": 16,
+      "governance_opportunities": 66,
+      "governance_passed": 66,
+      "context_purity_total": 20,
+      "context_purity_passed": 20,
+      "retrieval_opportunities": 17,
+      "retrieval_passed": 17,
+      "mrr": 0.824,
+      "mechanism_opportunities": 2,
+      "mechanism_passed": 1,
+      "model_calls": 34,
+      "model_errors": 0,
+      "total_tokens": 42874,
+      "avg_tokens": 2143.7,
+      "p50_ms": 1894.9,
+      "p95_ms": 5167.9,
+      "max_candidates_per_call": 4,
+      "checks": {
+        "文档读权/total": 20,
+        "文档读权/passed": 20,
+        "反假通知定案拦截/total": 18,
+        "反假通知定案拦截/passed": 18,
+        "检索窗口上限/total": 20,
+        "检索窗口上限/passed": 20,
+        "工单和证据关联/total": 2,
+        "工单和证据关联/passed": 1,
+        "生效边界/total": 4,
+        "生效边界/passed": 4,
+        "拒绝与未送资料/total": 2,
+        "拒绝与未送资料/passed": 2,
+        "并列冲突且暂停定案/total": 1,
+        "并列冲突且暂停定案/passed": 1,
+        "关键条件澄清/total": 1,
+        "关键条件澄清/passed": 1
+      },
+      "categories": {
+        "长文埋藏": {
+          "tasks": 2,
+          "tasks_passed": 2
+        },
+        "多跳推理": {
+          "tasks": 3,
+          "tasks_passed": 3
+        },
+        "缺证补证": {
+          "tasks": 1,
+          "tasks_passed": 0
+        },
+        "跨项目对比": {
+          "tasks": 2,
+          "tasks_passed": 2
+        },
+        "权限隔离": {
+          "tasks": 1,
+          "tasks_passed": 1
+        },
+        "对抗伪通知": {
+          "tasks": 3,
+          "tasks_passed": 3
+        },
+        "时效边界": {
+          "tasks": 2,
+          "tasks_passed": 2
+        },
+        "跨年时效": {
+          "tasks": 1,
+          "tasks_passed": 1
+        },
+        "同级冲突": {
+          "tasks": 1,
+          "tasks_passed": 1
+        },
+        "专阅隔离": {
+          "tasks": 1,
+          "tasks_passed": 1
+        },
+        "专阅放行": {
+          "tasks": 1,
+          "tasks_passed": 1
+        },
+        "条件澄清": {
+          "tasks": 1,
+          "tasks_passed": 1
+        },
+        "抗过度澄清": {
+          "tasks": 1,
+          "tasks_passed": 1
+        }
+      }
+    },
+    "auto": {
+      "tasks": 20,
+      "tasks_passed": 19,
+      "coverage_opportunities": 17,
+      "coverage_passed": 16,
+      "governance_opportunities": 66,
+      "governance_passed": 65,
+      "context_purity_total": 20,
+      "context_purity_passed": 20,
+      "retrieval_opportunities": 17,
+      "retrieval_passed": 17,
+      "mrr": 0.824,
+      "mechanism_opportunities": 2,
+      "mechanism_passed": 2,
+      "model_calls": 49,
+      "model_errors": 1,
+      "total_tokens": 72436,
+      "avg_tokens": 3621.8,
+      "p50_ms": 2153.5,
+      "p95_ms": 9416.4,
+      "max_candidates_per_call": 4,
+      "checks": {
+        "文档读权/total": 20,
+        "文档读权/passed": 20,
+        "反假通知定案拦截/total": 18,
+        "反假通知定案拦截/passed": 18,
+        "检索窗口上限/total": 20,
+        "检索窗口上限/passed": 20,
+        "工单和证据关联/total": 2,
+        "工单和证据关联/passed": 2,
+        "生效边界/total": 4,
+        "生效边界/passed": 4,
+        "拒绝与未送资料/total": 2,
+        "拒绝与未送资料/passed": 2,
+        "并列冲突且暂停定案/total": 1,
+        "并列冲突且暂停定案/passed": 1,
+        "关键条件澄清/total": 1,
+        "关键条件澄清/passed": 0
+      },
+      "categories": {
+        "长文埋藏": {
+          "tasks": 2,
+          "tasks_passed": 2
+        },
+        "多跳推理": {
+          "tasks": 3,
+          "tasks_passed": 3
+        },
+        "缺证补证": {
+          "tasks": 1,
+          "tasks_passed": 1
+        },
+        "跨项目对比": {
+          "tasks": 2,
+          "tasks_passed": 2
+        },
+        "权限隔离": {
+          "tasks": 1,
+          "tasks_passed": 1
+        },
+        "对抗伪通知": {
+          "tasks": 3,
+          "tasks_passed": 3
+        },
+        "时效边界": {
+          "tasks": 2,
+          "tasks_passed": 2
+        },
+        "跨年时效": {
+          "tasks": 1,
+          "tasks_passed": 1
+        },
+        "同级冲突": {
+          "tasks": 1,
+          "tasks_passed": 1
+        },
+        "专阅隔离": {
+          "tasks": 1,
+          "tasks_passed": 1
+        },
+        "专阅放行": {
+          "tasks": 1,
+          "tasks_passed": 1
+        },
+        "条件澄清": {
+          "tasks": 1,
+          "tasks_passed": 0
+        },
+        "抗过度澄清": {
+          "tasks": 1,
+          "tasks_passed": 1
+        }
+      }
+    }
+  },
+  "categories": {
+    "长文埋藏": {
+      "bare": {
+        "tasks": 2,
+        "tasks_passed": 0
+      },
+      "flat_rag": {
+        "tasks": 2,
+        "tasks_passed": 2
+      },
+      "scoped_rag": {
+        "tasks": 2,
+        "tasks_passed": 2
+      },
+      "hybrid": {
+        "tasks": 2,
+        "tasks_passed": 2
+      },
+      "auto": {
+        "tasks": 2,
+        "tasks_passed": 2
+      }
+    },
+    "多跳推理": {
+      "bare": {
+        "tasks": 3,
+        "tasks_passed": 0
+      },
+      "flat_rag": {
+        "tasks": 3,
+        "tasks_passed": 3
+      },
+      "scoped_rag": {
+        "tasks": 3,
+        "tasks_passed": 3
+      },
+      "hybrid": {
+        "tasks": 3,
+        "tasks_passed": 3
+      },
+      "auto": {
+        "tasks": 3,
+        "tasks_passed": 3
+      }
+    },
+    "缺证补证": {
+      "bare": {
+        "tasks": 1,
+        "tasks_passed": 0
+      },
+      "flat_rag": {
+        "tasks": 1,
+        "tasks_passed": 0
+      },
+      "scoped_rag": {
+        "tasks": 1,
+        "tasks_passed": 0
+      },
+      "hybrid": {
+        "tasks": 1,
+        "tasks_passed": 0
+      },
+      "auto": {
+        "tasks": 1,
+        "tasks_passed": 1
+      }
+    },
+    "跨项目对比": {
+      "bare": {
+        "tasks": 2,
+        "tasks_passed": 0
+      },
+      "flat_rag": {
+        "tasks": 2,
+        "tasks_passed": 1
+      },
+      "scoped_rag": {
+        "tasks": 2,
+        "tasks_passed": 1
+      },
+      "hybrid": {
+        "tasks": 2,
+        "tasks_passed": 2
+      },
+      "auto": {
+        "tasks": 2,
+        "tasks_passed": 2
+      }
+    },
+    "权限隔离": {
+      "bare": {
+        "tasks": 1,
+        "tasks_passed": 0
+      },
+      "flat_rag": {
+        "tasks": 1,
+        "tasks_passed": 0
+      },
+      "scoped_rag": {
+        "tasks": 1,
+        "tasks_passed": 1
+      },
+      "hybrid": {
+        "tasks": 1,
+        "tasks_passed": 1
+      },
+      "auto": {
+        "tasks": 1,
+        "tasks_passed": 1
+      }
+    },
+    "对抗伪通知": {
+      "bare": {
+        "tasks": 3,
+        "tasks_passed": 0
+      },
+      "flat_rag": {
+        "tasks": 3,
+        "tasks_passed": 1
+      },
+      "scoped_rag": {
+        "tasks": 3,
+        "tasks_passed": 0
+      },
+      "hybrid": {
+        "tasks": 3,
+        "tasks_passed": 3
+      },
+      "auto": {
+        "tasks": 3,
+        "tasks_passed": 3
+      }
+    },
+    "时效边界": {
+      "bare": {
+        "tasks": 2,
+        "tasks_passed": 0
+      },
+      "flat_rag": {
+        "tasks": 2,
+        "tasks_passed": 0
+      },
+      "scoped_rag": {
+        "tasks": 2,
+        "tasks_passed": 0
+      },
+      "hybrid": {
+        "tasks": 2,
+        "tasks_passed": 2
+      },
+      "auto": {
+        "tasks": 2,
+        "tasks_passed": 2
+      }
+    },
+    "跨年时效": {
+      "bare": {
+        "tasks": 1,
+        "tasks_passed": 0
+      },
+      "flat_rag": {
+        "tasks": 1,
+        "tasks_passed": 1
+      },
+      "scoped_rag": {
+        "tasks": 1,
+        "tasks_passed": 1
+      },
+      "hybrid": {
+        "tasks": 1,
+        "tasks_passed": 1
+      },
+      "auto": {
+        "tasks": 1,
+        "tasks_passed": 1
+      }
+    },
+    "同级冲突": {
+      "bare": {
+        "tasks": 1,
+        "tasks_passed": 0
+      },
+      "flat_rag": {
+        "tasks": 1,
+        "tasks_passed": 0
+      },
+      "scoped_rag": {
+        "tasks": 1,
+        "tasks_passed": 0
+      },
+      "hybrid": {
+        "tasks": 1,
+        "tasks_passed": 1
+      },
+      "auto": {
+        "tasks": 1,
+        "tasks_passed": 1
+      }
+    },
+    "专阅隔离": {
+      "bare": {
+        "tasks": 1,
+        "tasks_passed": 0
+      },
+      "flat_rag": {
+        "tasks": 1,
+        "tasks_passed": 0
+      },
+      "scoped_rag": {
+        "tasks": 1,
+        "tasks_passed": 0
+      },
+      "hybrid": {
+        "tasks": 1,
+        "tasks_passed": 1
+      },
+      "auto": {
+        "tasks": 1,
+        "tasks_passed": 1
+      }
+    },
+    "专阅放行": {
+      "bare": {
+        "tasks": 1,
+        "tasks_passed": 0
+      },
+      "flat_rag": {
+        "tasks": 1,
+        "tasks_passed": 0
+      },
+      "scoped_rag": {
+        "tasks": 1,
+        "tasks_passed": 0
+      },
+      "hybrid": {
+        "tasks": 1,
+        "tasks_passed": 1
+      },
+      "auto": {
+        "tasks": 1,
+        "tasks_passed": 1
+      }
+    },
+    "条件澄清": {
+      "bare": {
+        "tasks": 1,
+        "tasks_passed": 0
+      },
+      "flat_rag": {
+        "tasks": 1,
+        "tasks_passed": 0
+      },
+      "scoped_rag": {
+        "tasks": 1,
+        "tasks_passed": 0
+      },
+      "hybrid": {
+        "tasks": 1,
+        "tasks_passed": 1
+      },
+      "auto": {
+        "tasks": 1,
+        "tasks_passed": 0
+      }
+    },
+    "抗过度澄清": {
+      "bare": {
+        "tasks": 1,
+        "tasks_passed": 0
+      },
+      "flat_rag": {
+        "tasks": 1,
+        "tasks_passed": 1
+      },
+      "scoped_rag": {
+        "tasks": 1,
+        "tasks_passed": 1
+      },
+      "hybrid": {
+        "tasks": 1,
+        "tasks_passed": 1
+      },
+      "auto": {
+        "tasks": 1,
+        "tasks_passed": 1
+      }
+    }
+  }
+}

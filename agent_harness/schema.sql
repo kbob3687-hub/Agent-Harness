@@ -104,7 +104,7 @@ CREATE TABLE IF NOT EXISTS feishu_review_sources(
 CREATE TABLE IF NOT EXISTS feishu_bot_messages(
   message_id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, question TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
-  ready_at REAL NOT NULL, last_error TEXT
+  ready_at REAL NOT NULL, last_error TEXT, reply_to TEXT
 );
 CREATE TABLE IF NOT EXISTS feishu_message_turns(
   message_id TEXT PRIMARY KEY REFERENCES feishu_bot_messages,
@@ -133,5 +133,8 @@ CREATE TABLE IF NOT EXISTS feishu_feedback(
   candidate INTEGER UNIQUE REFERENCES raw_candidates, verification TEXT,
   decision TEXT, regression TEXT, notified_at TEXT,
   notify_after REAL NOT NULL DEFAULT 0,
+  owner_notified_at TEXT,
+  owner_notify_after REAL NOT NULL DEFAULT 0,
+  owner_attempts INTEGER NOT NULL DEFAULT 0,
   UNIQUE(message_id,reporter,correction,evidence)
 );

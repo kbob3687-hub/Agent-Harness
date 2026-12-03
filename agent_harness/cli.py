@@ -83,7 +83,7 @@ def main():
     ask.add_argument("--release", help="默认最新已发布快照")
     ask.add_argument("--continue-from", help="上一轮同用户问答的运行编号")
     ask.add_argument(
-        "--mode", choices=("auto", "template", "subsidy_demo", "bare", "rag", "harness", "hybrid", "scoped_bm25", "tool_agent"), default="auto",
+        "--mode", choices=("auto", "template", "subsidy_demo", "bare", "rag", "flat_rag", "scoped_rag", "harness", "hybrid", "scoped_bm25", "tool_agent"), default="auto",
         help="auto 先混搜再按需调用工具，template 提供离线演示",
     )
     ask.add_argument("question")
@@ -162,7 +162,9 @@ def main():
                 print(row["data"])
             return
         offline_history = (
-            command == "ask" and args["mode"] not in ("bare", "rag") and is_history_question(args["question"])
+            command == "ask"
+            and args["mode"] not in ("bare", "rag", "flat_rag", "scoped_rag")
+            and is_history_question(args["question"])
         )
         if command == "ask" and args["mode"] not in ("template", "subsidy_demo") and not offline_history:
             hybrid_mode = args["mode"] in ("harness", "hybrid")
@@ -176,6 +178,11 @@ def main():
                 h.model = model
                 if hybrid_mode or args["mode"] == "auto":
                     h.embedder = BgeEmbedder()
+                elif args["mode"] in ("flat_rag", "scoped_rag"):
+                    try:
+                        h.embedder = BgeEmbedder()
+                    except ValueError:
+                        h.embedder = None
                 trace = execute(db, h, command, **args)
         else:
             trace = execute(db, h, command.replace("-", "_"), **args)

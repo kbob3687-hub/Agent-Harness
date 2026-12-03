@@ -3,6 +3,7 @@ import type {
   CompareResultItem,
   EvalSummaryResponse,
   FeishuFeed,
+  GovernanceHealth,
   KnowledgeItem,
   MetaResponse,
   RawCandidate,
@@ -141,6 +142,12 @@ export const api = {
     );
   },
 
+  getGovernanceHealth: (actor: string, workspace: string, as_of: string, release: string | null) => {
+    const params = new URLSearchParams({ actor, workspace, as_of });
+    if (release) params.set('release', release);
+    return request<GovernanceHealth>(`/api/governance/health?${params.toString()}`);
+  },
+
   getReviewSamples: () => request<{ samples: RawSample[] }>('/api/review/samples'),
 
   getReviewCandidates: (actor: string, workspace?: string) => {
@@ -190,6 +197,12 @@ export const api = {
 
   publishCandidate: (payload: { actor: string; candidate: number; revision: number }) =>
     request<{ run_id: string; result: Record<string, unknown> }>('/api/review/publish', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  rollbackCandidate: (payload: { actor: string; candidate: number; effective_from?: string }) =>
+    request<{ run_id: string; result: Record<string, unknown> }>('/api/review/rollback', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),

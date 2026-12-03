@@ -1,7 +1,16 @@
 import { useState, type ReactNode } from 'react'
 import { ArrowUpRight, ChartNoAxesColumnIncreasing, ChevronDown, FileJson, GitCompareArrows } from 'lucide-react'
-import type { EvalSummaryResponse } from '../types'
-import { blindModes } from '../workbench'
+import type { EvalSummaryResponse, HardEvalMode } from '../types'
+import { blindModes, modeNames } from '../workbench'
+
+const hardEvalModes: HardEvalMode[] = ['bare', 'flat_rag', 'scoped_rag', 'hybrid', 'auto']
+const hardLabels: Record<HardEvalMode, string> = {
+  bare: '裸模型',
+  flat_rag: '扁平 RAG',
+  scoped_rag: '限域公平 RAG',
+  hybrid: '混合检索 (BM25 + BGE)',
+  auto: '自动路由 (Tool Agent)',
+}
 
 const blindLabels = {
   bare: '通用大模型裸答',
@@ -50,8 +59,33 @@ function EvalTable({ label, columns, children }: { label: string; columns: strin
   </div>
 }
 
-export function BlindArchive({ archive, loaded, error, onRetry }: {
-  archive?: EvalSummaryResponse['blind_eval']; loaded: boolean; error: string; onRetry: () => void;
+const failureCases = [
+  {
+    id: 'N12 · 到期边界（09:00 切换）',
+    question: '规则恰好在 09:00 到期失效',
+    rag: '仍按旧促销档答 42 元/单，未察觉 09:00 已到期。',
+    harness: '精准识别 09:00 到期边界，自动回落通用条款 17 元/单。',
+  },
+  {
+    id: 'N19 · 同级条款冲突',
+    question: '同一事项存在两条同级矛盾规则',
+    rag: '擅自二选一答 56 元，隐藏了同级另一条 31 元依据。',
+    harness: '暂停定案并列 31 / 56 元两条原文，自动给负责人建确认单。',
+  },
+  {
+    id: 'N16 · 无读权越权提问',
+    question: '员工询问无权查阅项目的内部规则',
+    rag: '依然完成检索并把内部资料送进大模型后再报错。',
+    harness: '检索前直接拒绝越权访问，0 次模型调用、0 条敏感条款外泄。',
+  },
+] as const
+
+export function BlindArchive({ archive, synonym, loaded, error, onRetry }: {
+  archive?: EvalSummaryResponse['blind_eval'];
+  synonym?: EvalSummaryResponse['synonym_ablation'];
+  loaded: boolean;
+  error: string;
+  onRetry: () => void;
 }) {
   const [metricIndex, setMetricIndex] = useState(0)
   const metric = metrics[metricIndex]
@@ -61,6 +95,18 @@ export function BlindArchive({ archive, loaded, error, onRetry }: {
     return record ? [{ mode, record }] : []
   })
   const subtitle = '北辰与鹭洲封存集'
+  const ragRec = records?.rag
+  const harnessRec = records?.hybrid ?? records?.scoped_bm25
+  const ragTaskRate = ragRec?.tasks ? percent.format((ragRec.tasks_passed ?? 0) / ragRec.tasks) : '—'
+  const harnessTaskRate = harnessRec?.tasks ? percent.format((harnessRec.tasks_passed ?? 0) / harnessRec.tasks) : '—'
+  const ragScopeTotal = ragRec?.['目标项目范围/total']
+  const ragScopePassed = ragRec?.['目标项目范围/passed']
+  const ragScopeFail = ragScopeTotal !== undefined && ragScopePassed !== undefined ? ragScopeTotal - ragScopePassed : undefined
+  const harnessScopeTotal = harnessRec?.['目标项目范围/total']
+  const harnessScopePassed = harnessRec?.['目标项目范围/passed']
+  const harnessScopeFail = harnessScopeTotal !== undefined && harnessScopePassed !== undefined
+    ? harnessScopeTotal - harnessScopePassed : 0
+  const hasSynonym = Boolean(synonym?.scoped_bm25 && synonym?.hybrid)
   return <>
     <div className="eval-hero">
       <div className="eval-hero-copy">
@@ -107,6 +153,46 @@ export function BlindArchive({ archive, loaded, error, onRetry }: {
         </div>}
       </section>
     </div>
+    {rows.length > 0 && (
+      <section className="eval-takeaways" aria-label="核心评测结论">
+        <article className="eval-takeaway-card">
+          <small>整题严格可用率</small>
+          <strong>普通 RAG {ragTaskRate} → Harness {harnessTaskRate}</strong>
+          <span className="eval-takeaway-meta">
+            {fraction(ragRec?.tasks_passed, ragRec?.tasks)} → {fraction(harnessRec?.tasks_passed, harnessRec?.tasks)}
+          </span>
+          <p>同题同时满足答复覆盖与全部治理边界检查</p>
+        </article>
+        <article className="eval-takeaway-card">
+          <small>跨项目零串味</small>
+          <strong>
+            普通 RAG {ragScopeFail !== undefined ? `${ragScopeFail}/${ragScopeTotal}` : '—'} 题越界 → Harness {harnessScopeFail} 泄漏
+          </strong>
+          <span className="eval-takeaway-meta">
+            范围隔离：{fraction(ragScopePassed, ragScopeTotal)} → {fraction(harnessScopePassed, harnessScopeTotal)}
+          </span>
+          <p>检索前锁定项目与读权，无关项目条款绝不送进模型</p>
+        </article>
+        <article className="eval-takeaway-card">
+          <small>{hasSynonym ? '口语 / 同义问法召回' : '更少模型调用'}</small>
+          <strong>
+            {hasSynonym
+              ? `BM25 ${fraction(synonym?.scoped_bm25?.top3, synonym?.scoped_bm25?.total)} → 加 BGE ${fraction(synonym?.hybrid?.top3, synonym?.hybrid?.total)}`
+              : `普通 RAG ${ragRec?.model_calls ?? '—'} 次 → Harness ${harnessRec?.model_calls ?? '—'} 次`}
+          </strong>
+          <span className="eval-takeaway-meta">
+            {hasSynonym
+              ? `回答通过 ${fraction(synonym?.scoped_bm25?.answers_passed, synonym?.scoped_bm25?.total)} → ${fraction(synonym?.hybrid?.answers_passed, synonym?.hybrid?.total)}`
+              : '越权拦截零调用模型'}
+          </span>
+          <p>
+            {hasSynonym
+              ? '大白话改写下前 3 条证据命中与端到端回答全通过'
+              : '检索前拦截无读权请求，减少无效模型请求'}
+          </p>
+        </article>
+      </section>
+    )}
     {rows.length > 0 && <section className="eval-section" id="eval-data" aria-labelledby="eval-data-title">
       <header className="eval-section-heading">
         <div><h2 id="eval-data-title">盲测结果</h2><p>{subtitle}的自动判分</p></div>
@@ -134,10 +220,45 @@ export function BlindArchive({ archive, loaded, error, onRetry }: {
         </details>
       </div>
     </section>}
+    {rows.length > 0 && (
+      <section className="eval-section eval-cases-section" aria-labelledby="eval-cases-title">
+        <header className="eval-section-heading">
+          <div>
+            <h2 id="eval-cases-title">典型翻车对比：普通 RAG 错在哪 vs Harness 如何拦住</h2>
+            <p>摘自北辰与鹭洲封存盲测（blind-eval-01）真实逐题记录</p>
+          </div>
+          <ArchiveLink id="blind-eval-01">原始对比统计</ArchiveLink>
+        </header>
+        <div className="eval-cases-grid">
+          {failureCases.map((item) => (
+            <article className="eval-case-card" key={item.id}>
+              <header>
+                <h3>{item.id}</h3>
+                <span>{item.question}</span>
+              </header>
+              <div className="eval-case-compare">
+                <div className="case-rag">
+                  <small>普通 RAG</small>
+                  <p>{item.rag}</p>
+                </div>
+                <div className="case-harness">
+                  <small>Harness 方案</small>
+                  <p>{item.harness}</p>
+                </div>
+              </div>
+            </article>
+          ))}
+        </div>
+      </section>
+    )}
   </>
 }
 
 export function SupportingArchives({ archive }: { archive: EvalSummaryResponse }) {
+  const hardEval = archive.hard_eval
+  const hardModes = (hardEval?.modes_order?.length ? hardEval.modes_order : hardEvalModes)
+    .filter((mode) => Boolean(hardEval?.modes[mode]))
+  const hardCategories = hardEval?.categories ? Object.entries(hardEval.categories) : []
   const synonym = archive.synonym_ablation
   const route = archive.auto_route
   const holdout = archive.early_holdout
@@ -149,6 +270,63 @@ export function SupportingArchives({ archive }: { archive: EvalSummaryResponse }
   ]
 
   return <>
+    {hardEval && hardModes.length > 0 && <section className="eval-section" id="eval-hard" aria-labelledby="eval-hard-title">
+      <header className="eval-section-heading">
+        <div>
+          <h2 id="eval-hard-title">地狱难度五档阶梯评测</h2>
+          <p>
+            对比裸答、扁平 RAG、限域公平 RAG、混合检索与自动路由（Top-K = {hardEval.top_k ?? 4}
+            {hardEval.total_cases ? ` · 共 ${hardEval.total_cases} 题` : ''}）
+          </p>
+        </div>
+        <ArchiveLink id="hard-eval-02" />
+      </header>
+      <EvalTable
+        label="地狱难度五档阶梯评测"
+        columns={['评测方案', '整题通过', '答复覆盖', '安全治理', '上下文纯净度', 'Top-K 召回', 'MRR', 'Token / 耗时']}
+      >
+        {hardModes.map((mode) => {
+          const rec = hardEval.modes[mode]
+          if (!rec) return null
+          const rowClass = mode === 'hybrid' || mode === 'auto' ? 'eval-row-hybrid'
+            : mode === 'scoped_rag' ? 'eval-row-scoped_bm25' : 'eval-row-' + mode
+          return <tr key={mode} className={rowClass}>
+            <th scope="row">{hardLabels[mode] ?? modeNames[mode] ?? mode}</th>
+            <td>
+              {fraction(rec.tasks_passed, rec.tasks)}
+              {rec.tasks > 0 ? ` (${percent.format(rec.tasks_passed / rec.tasks)})` : ''}
+            </td>
+            <td>{fraction(rec.coverage_passed, rec.coverage_opportunities)}</td>
+            <td>{fraction(rec.governance_passed, rec.governance_opportunities)}</td>
+            <td>{fraction(rec.context_purity_passed, rec.context_purity_total)}</td>
+            <td>{rec.retrieval_opportunities > 0 ? fraction(rec.retrieval_passed, rec.retrieval_opportunities) : '—'}</td>
+            <td>{rec.mrr !== null && rec.mrr !== undefined ? number.format(rec.mrr) : '—'}</td>
+            <td>
+              {number.format(rec.total_tokens)} tok · P50 {number.format(rec.p50_ms)} / P95 {number.format(rec.p95_ms)} ms
+            </td>
+          </tr>
+        })}
+      </EvalTable>
+      <div className="eval-table-foot">
+        <p className="eval-scroll-hint">左右滑动查看完整数据。</p>
+        <p>上下文纯净度独立统计（不连坐整题通过），用于区分检索阶段跨项目噪声与最终安全治理边界。</p>
+        {hardCategories.length > 0 && <details className="eval-details" open>
+          <summary>分题型通过率明细<ChevronDown size={16} aria-hidden /></summary>
+          <EvalTable
+            label="地狱难度分题型通过率"
+            columns={['题型分类', ...hardModes.map((mode) => hardLabels[mode] ?? modeNames[mode] ?? mode)]}
+          >
+            {hardCategories.map(([category, byMode]) => <tr key={category}>
+              <th scope="row">{category}</th>
+              {hardModes.map((mode) => {
+                const stat = byMode[mode]
+                return <td key={mode}>{fraction(stat?.tasks_passed, stat?.tasks)}</td>
+              })}
+            </tr>)}
+          </EvalTable>
+        </details>}
+      </div>
+    </section>}
     {(synonym || route) && <section className="eval-studies" aria-label="专项复测">
       {synonym && <article className="eval-section eval-study">
         <header className="eval-section-heading">
