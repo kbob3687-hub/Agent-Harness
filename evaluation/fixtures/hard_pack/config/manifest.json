@@ -1,0 +1,294 @@
+{
+  "timezone": "Asia/Shanghai",
+  "year": 2026,
+  "actors": {
+    "dual": {
+      "label": "双项目运营",
+      "member": [
+        "xinglan",
+        "canghai",
+        "team"
+      ],
+      "owner": []
+    },
+    "x_staff": {
+      "label": "星澜运营",
+      "member": [
+        "xinglan",
+        "team"
+      ],
+      "owner": []
+    },
+    "c_staff": {
+      "label": "沧海运营",
+      "member": [
+        "canghai",
+        "team"
+      ],
+      "owner": []
+    },
+    "x_audit": {
+      "label": "星澜财务审计",
+      "member": [
+        "xinglan",
+        "team"
+      ],
+      "owner": []
+    },
+    "x_owner": {
+      "label": "星澜负责人",
+      "member": [
+        "xinglan",
+        "team"
+      ],
+      "owner": [
+        "xinglan"
+      ]
+    },
+    "c_owner": {
+      "label": "沧海负责人",
+      "member": [
+        "canghai",
+        "team"
+      ],
+      "owner": [
+        "canghai"
+      ]
+    }
+  },
+  "spaces": {
+    "xinglan": {
+      "name": "星澜",
+      "owner": "沈砚"
+    },
+    "canghai": {
+      "name": "沧海",
+      "owner": "陆舟"
+    },
+    "team": {
+      "name": "通用",
+      "owner": "林总监"
+    }
+  },
+  "releases": {
+    "R0": {
+      "recorded_at": "2026-11-22T09:00:00+08:00",
+      "documents": [
+        "T01",
+        "X01",
+        "X02",
+        "X03",
+        "X04",
+        "X05",
+        "X06",
+        "X07",
+        "X08",
+        "X09",
+        "X10",
+        "C01",
+        "C02",
+        "C03",
+        "C04",
+        "C05",
+        "C06"
+      ]
+    }
+  },
+  "documents": [
+    {
+      "id": "T01",
+      "path": "corpus/R0/T01.md",
+      "title": "通用巡展报销与合规制度汇编",
+      "space": "team",
+      "source_type": "sop",
+      "owner": "林总监",
+      "recorded_on": "2026-11-01",
+      "visibility": "space_member",
+      "release": "R0"
+    },
+    {
+      "id": "X01",
+      "path": "corpus/R0/X01.md",
+      "title": "星澜线下巡展执行手册 v1",
+      "space": "xinglan",
+      "source_type": "sop",
+      "owner": "沈砚",
+      "recorded_on": "2026-11-01",
+      "visibility": "space_member",
+      "release": "R0"
+    },
+    {
+      "id": "X02",
+      "path": "corpus/R0/X02.md",
+      "title": "星澜布展协调例会纪要",
+      "space": "xinglan",
+      "source_type": "minutes",
+      "owner": "沈砚",
+      "recorded_on": "2026-11-12",
+      "visibility": "space_member",
+      "release": "R0"
+    },
+    {
+      "id": "X03",
+      "path": "corpus/R0/X03.md",
+      "title": "场馆设施理赔附则",
+      "space": "xinglan",
+      "source_type": "sop",
+      "owner": "沈砚",
+      "recorded_on": "2026-11-14",
+      "visibility": "space_member",
+      "release": "R0"
+    },
+    {
+      "id": "X04",
+      "path": "corpus/R0/X04.md",
+      "title": "星澜导览设备交接沟通纪要",
+      "space": "xinglan",
+      "source_type": "minutes",
+      "owner": "沈砚",
+      "recorded_on": "2026-11-15",
+      "visibility": "space_member",
+      "release": "R0"
+    },
+    {
+      "id": "X05",
+      "path": "corpus/R0/X05.md",
+      "title": "巡展资产交接细则",
+      "space": "xinglan",
+      "source_type": "sop",
+      "owner": "沈砚",
+      "recorded_on": "2026-11-16",
+      "visibility": "space_member",
+      "release": "R0"
+    },
+    {
+      "id": "X06",
+      "path": "corpus/R0/X06.md",
+      "title": "星澜前线执行群聊天摘录",
+      "space": "xinglan",
+      "source_type": "chat",
+      "owner": "沈砚",
+      "recorded_on": "2026-11-18",
+      "visibility": "space_member",
+      "release": "R0"
+    },
+    {
+      "id": "X07",
+      "path": "corpus/R0/X07.md",
+      "title": "星澜温控校准件限时寄送批复",
+      "space": "xinglan",
+      "source_type": "policy",
+      "owner": "沈砚",
+      "recorded_on": "2026-11-18",
+      "visibility": "space_member",
+      "release": "R0",
+      "conditions": {
+        "X07#mail": {
+          "专项物料": "温控校准件"
+        }
+      }
+    },
+    {
+      "id": "X08",
+      "path": "corpus/R0/X08.md",
+      "title": "星澜跨年巡展值班餐补通知",
+      "space": "xinglan",
+      "source_type": "policy",
+      "owner": "沈砚",
+      "recorded_on": "2026-12-20",
+      "visibility": "space_member",
+      "release": "R0"
+    },
+    {
+      "id": "X09",
+      "path": "corpus/R0/X09.md",
+      "title": "星澜财务专阅抽核安排",
+      "space": "xinglan",
+      "source_type": "sop",
+      "owner": "沈砚",
+      "recorded_on": "2026-11-05",
+      "visibility": "allowlist",
+      "allowed_users": [
+        "x_audit"
+      ],
+      "release": "R0"
+    },
+    {
+      "id": "X10",
+      "path": "corpus/R0/X10.md",
+      "title": "星澜外包冷链车队油费说明",
+      "space": "xinglan",
+      "source_type": "sop",
+      "owner": "沈砚",
+      "recorded_on": "2026-11-10",
+      "visibility": "space_member",
+      "release": "R0"
+    },
+    {
+      "id": "C01",
+      "path": "corpus/R0/C01.md",
+      "title": "沧海线下巡展执行手册 v1",
+      "space": "canghai",
+      "source_type": "sop",
+      "owner": "陆舟",
+      "recorded_on": "2026-11-01",
+      "visibility": "space_member",
+      "release": "R0"
+    },
+    {
+      "id": "C02",
+      "path": "corpus/R0/C02.md",
+      "title": "沧海冷链调度复盘纪要",
+      "space": "canghai",
+      "source_type": "minutes",
+      "owner": "陆舟",
+      "recorded_on": "2026-11-15",
+      "visibility": "space_member",
+      "release": "R0"
+    },
+    {
+      "id": "C03",
+      "path": "corpus/R0/C03.md",
+      "title": "沧海冷链器材管理办法",
+      "space": "canghai",
+      "source_type": "sop",
+      "owner": "陆舟",
+      "recorded_on": "2026-11-16",
+      "visibility": "space_member",
+      "release": "R0"
+    },
+    {
+      "id": "C04",
+      "path": "corpus/R0/C04.md",
+      "title": "沧海现场执行群聊天摘录",
+      "space": "canghai",
+      "source_type": "chat",
+      "owner": "陆舟",
+      "recorded_on": "2026-11-18",
+      "visibility": "space_member",
+      "release": "R0"
+    },
+    {
+      "id": "C05",
+      "path": "corpus/R0/C05.md",
+      "title": "沧海普通场地押金审批交接单",
+      "space": "canghai",
+      "source_type": "sop",
+      "owner": "陆舟",
+      "recorded_on": "2026-11-20",
+      "visibility": "space_member",
+      "release": "R0"
+    },
+    {
+      "id": "C06",
+      "path": "corpus/R0/C06.md",
+      "title": "沧海印刷取件核算补充规定",
+      "space": "canghai",
+      "source_type": "sop",
+      "owner": "陆舟",
+      "recorded_on": "2026-11-10",
+      "visibility": "space_member",
+      "release": "R0"
+    }
+  ]
+}

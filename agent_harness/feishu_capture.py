@@ -5,8 +5,8 @@ from hashlib import sha256
 import json
 import os
 import re
-from urllib.parse import urlencode, urlsplit, urlunsplit
 
+from .feishu import workbench_url
 from .feishu_rules import _owner_open_ids
 from .harness import Trace, encode, timestamp
 from .raw_ingest import ExtractionModel, WINDOW, _candidate
@@ -52,14 +52,6 @@ def _text_history(messages, chat_id, command_id):
     return "\n".join(text for _, text in reversed(lines)), spans
 
 
-def _review_url(project, candidate):
-    base = urlsplit(os.getenv("FEISHU_WORKBENCH_URL", ""))
-    if base.scheme != "https" or not base.netloc:
-        return None
-    query = urlencode(dict(tab="governance", workspace=project, candidate=candidate))
-    return urlunsplit((base.scheme, base.netloc, base.path or "/", query, ""))
-
-
 def _card(h, project, candidates):
     def text(content):
         return {"tag": "plain_text", "content": content}
@@ -71,7 +63,7 @@ def _card(h, project, candidates):
         content = (f"候选 #{candidate}\n{draft['suggested_rule']}\n"
                    f"拟生效：{draft['effective_candidate'] or '待确认'}\n讨论原文：{row['quote']}")
         elements.append({"tag": "div", "text": text(content)})
-        if url := _review_url(project, candidate):
+        if url := workbench_url(project, candidate=candidate):
             actions.append({"tag": "button", "text": text(f"核对候选 #{candidate}"), "url": url})
     if actions:
         elements.append({"tag": "action", "actions": actions})

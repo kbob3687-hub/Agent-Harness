@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { api } from './api'
 import { TopBar, type ActiveTab } from './components/TopBar'
 import { QaWorkbench } from './components/QaWorkbench'
-import { ReviewWorkbench } from './components/ReviewWorkbench'
+import { ReviewWorkbench, type GovernanceSection } from './components/ReviewWorkbench'
 import { RuleTimeline } from './components/RuleTimeline'
 import { EvalWorkbench } from './components/EvalWorkbench'
 import type { MetaResponse, TicketItem } from './types'
@@ -39,6 +39,8 @@ function App() {
   const mode = selectedMode ?? (meta?.has_api_key ? 'auto' : 'template')
   const [ticketState, setTicketState] = useState<{ actor: string; items: TicketItem[]; error?: string }>()
   const [ticketVersion, setTicketVersion] = useState(0)
+  const [sectionRequest, setSectionRequest] = useState<{ section: GovernanceSection; key: number }>()
+  const [draftAsk, setDraftAsk] = useState<{ id: number; question: string }>()
   const tickets = ticketState?.actor === actor ? ticketState.items : []
   const workspaceTickets = tickets.filter((ticket) => ticket.space === workspace)
   const ownerFeedbackCount = workspaceTickets.filter((ticket) =>
@@ -119,17 +121,30 @@ function App() {
         </div>}
         <div hidden={tab !== 'qa'}>
           <QaWorkbench meta={meta} actor={actor} workspace={workspace} asOf={asOf} release={release} mode={mode}
-            onFeedback={refreshTickets} onSyncContext={syncContext}
-            onGoToGovernance={(space) => { setWorkspace(space); navigate('governance') }} />
+            draftAsk={draftAsk} onFeedback={refreshTickets} onSyncContext={syncContext}
+            onGoToGovernance={(space) => {
+              setWorkspace(space)
+              setSectionRequest((prev) => ({ section: 'tickets', key: (prev?.key ?? 0) + 1 }))
+              navigate('governance')
+            }} />
         </div>
         {meta && tab === 'governance' && <ReviewWorkbench key={actor + workspace}
           meta={meta} actor={actor} workspace={workspace} mode={mode} tickets={workspaceTickets}
+          onActorChange={setActor} sectionRequest={sectionRequest}
           focusChange={workspace === governanceLink?.workspace ? governanceLink.change : undefined}
           focusCandidate={workspace === governanceLink?.workspace ? governanceLink.candidate : undefined}
           ticketError={ticketState?.actor === actor ? ticketState.error : undefined}
           onTicketsChanged={refreshTickets} onPublish={refresh} />}
         {meta && tab === 'timeline' && <RuleTimeline actor={actor} workspace={workspace} asOf={asOf}
-          release={release} meta={meta} onWorkspaceChange={setWorkspace} />}
+          release={release} meta={meta} onWorkspaceChange={setWorkspace} onActorChange={setActor}
+          onGoToGovernance={(section) => {
+            setSectionRequest((prev) => ({ section, key: (prev?.key ?? 0) + 1 }))
+            navigate('governance')
+          }}
+          onAskRule={(question) => {
+            setDraftAsk((prev) => ({ id: (prev?.id ?? 0) + 1, question }))
+            navigate('qa')
+          }} />}
         {tab === 'eval' && <EvalWorkbench actor={actor} workspace={workspace}
           asOf={asOf} release={release} meta={meta} />}
       </main>

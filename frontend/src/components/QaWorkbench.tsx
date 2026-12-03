@@ -13,6 +13,7 @@ interface Context { actor: string; workspace: string; asOf: string; release: str
 interface Turn { question: string; context: Context; response: AskResponse }
 interface Props extends Context {
   meta: MetaResponse | null
+  draftAsk?: { id: number; question: string }
   onSyncContext: (context: Omit<Context, 'release'>) => void
   onGoToGovernance: (workspace: string) => void
   onFeedback: () => void
@@ -42,6 +43,14 @@ const frequent = [
   { title: '夜间返程报销', icon: ArrowDownRight, question: '收场后两个人打一辆车，最高报多少？' },
   { title: '电子回执遗失', icon: ReceiptText, question: '交通报销的电子回执找不到了，可以用截图代替吗？' },
 ]
+
+const showcaseOrder = ['cross_project_deny', 'conflict_ticket', 'receipt_clarify', 'kit_rule_switch'] as const
+const showcaseTones: Record<string, string> = {
+  cross_project_deny: 'danger',
+  conflict_ticket: 'warning',
+  receipt_clarify: 'info',
+  kit_rule_switch: 'success',
+}
 
 function readableTime(value: string | null) {
   return value ? timestamp(value).replace(/\.\d+(?=[+-]|Z|$)/, '') : ''
@@ -84,6 +93,35 @@ function CitationDetail({ citation }: { citation: ResolvedCitation }) {
   </div>
 }
 
+function TraceSummary({ response, mode, meta }: {
+  response: AskResponse; mode: string; meta: MetaResponse | null;
+}) {
+  const scopeEvent = response.events.find((e) => e.step === 'scope')
+  const retrieveEvents = response.events.filter((e) => e.step === 'retrieve')
+  const routeEvent = response.events.find((e) => e.step === 'auto_route')
+  const validationEvent = response.events.filter((e) => e.step === 'model_validation').at(-1)
+  const finishEvent = response.events.at(-1)
+  const projectKey = typeof scopeEvent?.project === 'string' ? scopeEvent.project : response.result.space
+  const projectLabel = projectKey ? (meta?.spaces[projectKey]?.name ?? projectKey) : '未锁定'
+  const scopeDecision = scopeEvent?.decision === 'ok' ? '已授权'
+    : scopeEvent?.decision === 'deny' ? '已拦截' : scopeEvent?.decision === 'clarify' ? '待澄清' : '—'
+  const candidateCount = retrieveEvents.reduce((total, event) => (
+    total + (Array.isArray(event.candidates) ? event.candidates.length : 0)
+  ), 0)
+  const routeLabel = routeEvent?.path === 'fast' ? '快路径直答'
+    : routeEvent?.path === 'tool_agent' ? '多步追证路径' : (modeNames[mode] ?? mode)
+  const validationLabel = validationEvent?.decision === 'accepted' ? '通过'
+    : validationEvent?.decision === 'rejected' ? '未通过' : (response.model_scope.calls ? '已执行' : '离线规则直出')
+  const totalMs = typeof finishEvent?.elapsed_ms === 'number' ? `${finishEvent.elapsed_ms.toFixed(1)} ms` : '—'
+
+  return <dl className="trace-summary-grid">
+    <div><dt>范围与读权</dt><dd>{projectLabel} · {scopeDecision}</dd></div>
+    <div><dt>检索与送模</dt><dd>召回 {candidateCount} 条 · 送模 {response.model_scope.sent} 条</dd></div>
+    <div><dt>边界防泄漏</dt><dd>越权 {response.model_scope.unreadable} · 跨项目 {response.model_scope.outside_project ?? 0}</dd></div>
+    <div><dt>推理与校验</dt><dd>{routeLabel} · {validationLabel} · {totalMs}</dd></div>
+  </dl>
+}
+
 function AnswerText({ result }: { result: AskResponse['result'] }) {
   if (result.status !== 'answer' || typeof result.amount !== 'number') return <p className="answer-text">{result.answer}</p>
   const match = new RegExp('(?<![0-9.])' + String(result.amount).replace('.', '\\.') + '\\s*元(?:\\s*[/／]\\s*[^，。；、\\s]+)?').exec(result.answer)
@@ -91,7 +129,7 @@ function AnswerText({ result }: { result: AskResponse['result'] }) {
   return <p className="answer-text">{result.answer.slice(0, match.index)}<strong>{match[0]}</strong>{result.answer.slice(match.index + match[0].length)}</p>
 }
 
-export function QaWorkbench({ meta, actor, workspace, asOf, release, mode, onSyncContext, onGoToGovernance, onFeedback }: Props) {
+export function QaWorkbench({ meta, actor, workspace, asOf, release, mode, draftAsk, onSyncContext, onGoToGovernance, onFeedback }: Props) {
   const [turns, setTurns] = useState<Turn[]>([])
   const [inspector, setInspector] = useState<{ id: string; ref?: string; kind: 'source' | 'trace'; selection?: WorkflowSelection }>()
   const [question, setQuestion] = useState('')
@@ -106,6 +144,8 @@ export function QaWorkbench({ meta, actor, workspace, asOf, release, mode, onSyn
   const [notice, setNotice] = useState('')
   const input = useRef<HTMLInputElement>(null)
   const latest = useRef<HTMLDivElement>(null)
+  const handledDraft = useRef(0)
+  const triggerDraftRef = useRef<(q: string) => void>(() => {})
   const inline = turns.filter((t) => t.context.actor === actor)
   const inspectedTurn = inline.find((t) => t.response.run_id === inspector?.id)
   const sources = inspectedTurn?.response.resolved_citations ?? []
@@ -119,6 +159,17 @@ export function QaWorkbench({ meta, actor, workspace, asOf, release, mode, onSyn
   const inConversation = inline.length > 0 || pending?.context.actor === actor
 
   useEffect(() => { latest.current?.scrollIntoView({ block: 'nearest' }) }, [pending, turns])
+  useEffect(() => {
+    triggerDraftRef.current = (q: string) => {
+      setPrevious(null)
+      void ask(q, context)
+    }
+  })
+  useEffect(() => {
+    if (!draftAsk || !meta || loading || handledDraft.current === draftAsk.id) return
+    handledDraft.current = draftAsk.id
+    triggerDraftRef.current(draftAsk.question)
+  }, [draftAsk, meta, loading])
 
   async function ask(text: string, ctx = context, continueFrom: string | null = null) {
     const trimmed = text.trim()
@@ -204,12 +255,17 @@ export function QaWorkbench({ meta, actor, workspace, asOf, release, mode, onSyn
     </div>
   </details>
 
+  const showcasePresets = showcaseOrder.flatMap((id) => {
+    const found = meta?.presets.find((item) => item.id === id)
+    return found ? [found] : []
+  })
+
   return <section className={'qa-page shell-width ' + (inConversation ? 'reading-view' : 'landing-view')}>
     {!inConversation ? <>
       <div className="ask-hero">
         <div className="hero-content">
-          <h1>查项目规则</h1>
-          <p>查报销、审批和凭证要求，答案附上可核对的原文。</p>
+          <h1>多项目知识治理中枢</h1>
+          <p>日常在飞书群内零切换问答、沉淀与轻审批；工作台用于多版本核对、时效回放与评测回归（当前以活动执行规则演示）。</p>
           {composer}
         </div>
         <aside className="suggestions" aria-labelledby="qa-suggestions-title">
@@ -222,6 +278,32 @@ export function QaWorkbench({ meta, actor, workspace, asOf, release, mode, onSyn
           </div>
         </aside>
       </div>
+      {showcasePresets.length > 0 && (
+        <section className="showcase-section" aria-labelledby="qa-showcase-title">
+          <header className="showcase-header">
+            <h2 id="qa-showcase-title">一键体验核心护栏场景</h2>
+            <p>点击任意场景将自动切换演示身份、项目与业务时点，30 秒看完权限拦截、冲突升级、追问澄清与时效切换。</p>
+          </header>
+          <div className="showcase-grid">
+            {showcasePresets.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className="showcase-card"
+                disabled={!meta || loading || (Boolean(item.mode) && !meta.has_api_key)}
+                onClick={() => preset(item)}
+              >
+                <div className="showcase-card-top">
+                  <span className={'badge ' + (showcaseTones[item.id] ?? 'neutral')}>{item.tag}</span>
+                  <ArrowUpRight size={15} aria-hidden />
+                </div>
+                <strong>{item.title}</strong>
+                <p>{item.question}</p>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
     </> : <>
       <div className="reading-heading">
         <h1>项目问答</h1>
@@ -308,11 +390,17 @@ export function QaWorkbench({ meta, actor, workspace, asOf, release, mode, onSyn
         <CitationDetail key={selectedSource.ref} citation={selectedSource} />
       </div> : <div className="form-stack">
         <p className="muted">回答方式 {modeNames[inspectedTurn.context.mode]} · 运行编号 <code>{inspectedTurn.response.run_id}</code></p>
-        {inspectedTurn.response.events.map((event, index) => (!inspector.selection || inspector.selection.indexes.includes(index)) &&
-          <details className="trace-item" key={index}>
-          <summary>{steps[event.step] ?? event.step}<small>{typeof event.elapsed_ms === 'number' ? event.elapsed_ms.toFixed(1) + 'ms' : '—'}</small></summary>
-          <pre>{JSON.stringify(event, null, 2)}</pre>
-        </details>)}
+        <TraceSummary response={inspectedTurn.response} mode={inspectedTurn.context.mode} meta={meta} />
+        <details className="settings-details" open={Boolean(inspector.selection)}>
+          <summary>底层执行事件 JSON（{inspector.selection ? inspector.selection.indexes.length : inspectedTurn.response.events.length} 条）</summary>
+          <div className="form-stack">
+            {inspectedTurn.response.events.map((event, index) => (!inspector.selection || inspector.selection.indexes.includes(index)) &&
+              <details className="trace-item" key={index}>
+              <summary>{steps[event.step] ?? event.step}<small>{typeof event.elapsed_ms === 'number' ? event.elapsed_ms.toFixed(1) + 'ms' : '—'}</small></summary>
+              <pre>{JSON.stringify(event, null, 2)}</pre>
+            </details>)}
+          </div>
+        </details>
       </div>}
     </Dialog>}
   </section>

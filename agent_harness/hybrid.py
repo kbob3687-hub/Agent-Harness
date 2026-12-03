@@ -41,15 +41,19 @@ def index_windows(db, tz, instant):
         if row["source_type"] in SIGNED:
             year = int(row["recorded_on"][:4])
 
-            def boundary(groups):
+            def boundary(groups, target_year=year):
                 month, day, hour, minute = (int(item or 0) for item in groups)
                 return instant(
-                    datetime(year, month, day, hour, minute, tzinfo=tz).isoformat()
+                    datetime(target_year, month, day, hour, minute, tzinfo=tz).isoformat()
                 )
 
             if window := RANGE.search(row["body"]):
-                starts = max(recorded, boundary(window.groups()[:4]))
-                ends = boundary(window.groups()[4:])
+                start_groups = tuple(int(item or 0) for item in window.groups()[:4])
+                end_groups = tuple(int(item or 0) for item in window.groups()[4:])
+                starts = max(recorded, boundary(start_groups, year))
+                ends = boundary(end_groups, year)
+                if ends <= starts and end_groups <= start_groups:
+                    ends = boundary(end_groups, year + 1)
                 if ends <= starts:
                     raise ValueError(f"{row['ref']} 生效区间无效")
             elif start := START.search(row["body"]):
@@ -105,44 +109,51 @@ def _pool(harness, actor, snap, project, at, group_refs=None):
     return rows, visible, visible_params
 
 
-def _retrieve(harness, trace, embedder, query, rows, scope, params, use_vector):
+def _retrieve(harness, trace, embedder, query, rows, scope, params, use_vector, top_k=None):
     if not rows:
-        trace.log("retrieve", method="scoped_empty", candidates=[])
+        trace.log("retrieve", method="scoped_empty", top_k=top_k or 12, candidates=[])
         return []
     by_ref = {row["ref"]: row for row in rows}
+    bm25_limit = max(10, top_k * 2) if top_k is not None else 10
     keyword = harness._rank(
-        query, scope + " AND c.ref IN (SELECT value FROM json_each(?))", (*params, json.dumps(list(by_ref)))
+        query, scope + " AND c.ref IN (SELECT value FROM json_each(?))", (*params, json.dumps(list(by_ref))),
+        limit=bm25_limit,
     )
     ranked = [[(row["ref"], row["score"]) for row in keyword]]
     method = "FTS5/BM25"
     if use_vector:
         if embedder is None:
             raise ValueError("混合检索需要本地 BGE 向量模型")
-        scores = embedder.scores(query, [row["body"] for row in rows])
+        texts = [f"{harness.doc_title(row['doc'])}\n{row['body']}" for row in rows]
+        scores = embedder.scores(query, texts)
+        vec_limit = max(12, top_k * 2) if top_k is not None else 12
         ranked.append(
             sorted(
                 zip(by_ref, scores, strict=True), key=lambda item: (-item[1], item[0])
-            )[:12]
+            )[:vec_limit]
         )
         method += "+BGE/cosine+RRF"
     fused = defaultdict(float)
     for channel in ranked:
         for rank, (ref, _) in enumerate(channel, 1):
             fused[ref] += 1 / (60 + rank)
-    references = sorted(fused, key=lambda ref: (-fused[ref], ref))[:12]
-    candidate_families = {by_ref[ref]["family"] for ref in references}
-    # Include active peers in a recalled family so the model sees contradictory evidence too.
-    references.extend(
-        ref
-        for ref, row in by_ref.items()
-        if ref not in references
-        and row["family"] in candidate_families
-        and row["source_type"] in SIGNED
-    )
+    limit = top_k if top_k is not None else 12
+    references = sorted(fused, key=lambda ref: (-fused[ref], ref))[:limit]
+    if top_k is None:
+        candidate_families = {by_ref[ref]["family"] for ref in references}
+        # Include active peers in a recalled family so the model sees contradictory evidence too.
+        references.extend(
+            ref
+            for ref, row in by_ref.items()
+            if ref not in references
+            and row["family"] in candidate_families
+            and row["source_type"] in SIGNED
+        )
     trace.log(
         "retrieve",
         method=method,
         embedding=embedder.name if use_vector else None,
+        top_k=top_k or 12,
         eligible_count=len(rows),
         bm25=ranked[0],
         vector=ranked[1] if use_vector else [],
@@ -313,7 +324,7 @@ def _matches_unit(output, topic, units):
 
 
 def ask(
-    harness, trace, snap, actor, workspace, question, at, mode, continue_from, units, group_refs=None
+    harness, trace, snap, actor, workspace, question, at, mode, continue_from, units, group_refs=None, top_k=None
 ):
     original_at = at
     structured = getattr(harness.model, "structured_claims", False) is True
@@ -331,8 +342,20 @@ def ask(
         if prior and (followup or prior.get("conflict_refs")) and workspace in (None, prior["workspace"])
         else None
     )
-    project, scope_status = harness._scope(actor, workspace, question, previous_project)
-    trace.log("scope", decision=scope_status, project=project)
+    projects, scope_status = harness._scope_projects(actor, workspace, question, previous_project)
+    if (
+        scope_status == "clarify"
+        and prior
+        and len(prior.get("projects") or ()) > 1
+        and (followup or prior.get("conflict_refs"))
+        and workspace in (None, prior["workspace"])
+    ):
+        member = harness.m["actors"].get(actor, {}).get("member", [])
+        if all(p in member for p in prior["projects"]):
+            projects, scope_status = list(prior["projects"]), "compare"
+    project = projects[0] if len(projects) == 1 else None
+    comparison_mode = scope_status == "compare" and len(projects) > 1
+    trace.log("scope", decision=scope_status, project=project, projects=projects)
 
     def answer(status, message, refs=(), renderer="local_template", **fields):
         if status == "answer":
@@ -345,6 +368,7 @@ def ask(
             for source in sources:
                 trace.log("raw_source", **source)
         trace.log("render", renderer=renderer, evidence_ids=list(refs))
+        extra = {"spaces": projects} if projects else {}
         return trace.finish(
             harness.db,
             status=status,
@@ -353,6 +377,7 @@ def ask(
             space=project,
             as_of=at,
             release=snap["name"],
+            **extra,
             **fields,
         )
 
@@ -367,7 +392,7 @@ def ask(
         trace.log(
             "resume_intent",
             source_run_id=continue_from,
-            previous_project=prior["project"],
+            previous_project=prior["project"] or prior.get("projects"),
             project=project,
         )
         if followup.date_error:
@@ -376,6 +401,9 @@ def ask(
         if followup.requested_date:
             at, reason = followup.requested_date, "explicit_date"
         elif followup.after_effective:
+            if not project:
+                trace.log("resolve_as_of", reason="ambiguous_or_missing_effective_at")
+                return answer("clarify", "当前快照缺少唯一的新规生效时点，请指定日期。")
             scope, params = harness._readable(actor, snap["seq"], project, group_refs=group_refs)
             dates = harness.db.execute(
                 "SELECT DISTINCT w.starts FROM chunks c JOIN docs d ON c.doc=d.id "
@@ -397,20 +425,39 @@ def ask(
         )
         trace.data["request"].update(asked_as_of=original_at, as_of=at)
         query = " ".join((question, prior.get("query", "")))
-    if not structured and _audience_denied(harness, actor, snap, project, at, question):
+    if group_refs is None and any(_audience_denied(harness, actor, snap, proj, at, question) for proj in projects):
         trace.log("retrieval_skipped", reason="document_scope_denied")
         return answer("deny", "当前无权限读取所请求的专阅资料。")
-    rows, scope, params = _pool(harness, actor, snap, project, at, group_refs)
+
+    if not comparison_mode:
+        rows, scope, params = _pool(harness, actor, snap, project, at, group_refs)
+        per_project_pools = [(project, rows, scope, params)]
+    else:
+        rows_by_ref = {}
+        per_project_pools = []
+        for proj in projects:
+            p_rows, p_scope, p_params = _pool(harness, actor, snap, proj, at, group_refs)
+            per_project_pools.append((proj, p_rows, p_scope, p_params))
+            for r in p_rows:
+                rows_by_ref.setdefault(r["ref"], r)
+        rows = list(rows_by_ref.values())
+        allowed_spaces = [*projects, "team"]
+        placeholders = ",".join("?" for _ in allowed_spaces)
+        scope, params = harness._readable(actor, snap["seq"], None, group_refs=group_refs)
+        scope += f" AND d.space IN ({placeholders})"
+        params += (*allowed_spaces,)
+
     initial_rows = supplemental_rows = rows
     if group_refs is not None:
         rows = [r for r in rows if r["source_type"] != "archived"
                 and not CLAUSE_HEADING.fullmatch(r["body"].strip())]
-        initial_rows = [r for r in rows if r["space"] == project and
+        initial_rows = [r for r in rows if r["space"] in projects and
                         (r["source_type"] in SIGNED or structured and r["source_type"] in ("minutes", "chat", "case"))]
         supplemental_rows = [r for r in rows if r["space"] == "team" or
                              r["source_type"] in ("minutes", "chat", "case", "feishu_baseline")]
     active = {row["ref"]: row for row in rows}
-    pending_refs = set(prior.get("conflict_refs", ())) if prior and prior["project"] == project else set()
+    same_scope = prior and (prior["project"] == project if not comparison_mode else prior.get("projects") == projects)
+    pending_refs = set(prior.get("conflict_refs", ())) if same_scope else set()
     if pending_refs and not followup:
         query = f'{question} {prior["query"]}'
     if pending_refs - active.keys():
@@ -419,16 +466,44 @@ def ask(
         if pending_refs - active.keys() <= replacements:
             trace.log("conflict_resolution", reason="effective_replacement", refs=sorted(pending_refs))
             pending_refs.clear()
-    found = _retrieve(
-        harness,
-        trace,
-        harness.embedder,
-        query,
-        initial_rows,
-        scope,
-        params,
-        mode in ("hybrid", "auto") and (group_refs is None or harness.embedder is not None),
-    )
+
+    use_vector = mode in ("hybrid", "auto") and (group_refs is None or harness.embedder is not None)
+    if not comparison_mode:
+        found = _retrieve(
+            harness,
+            trace,
+            harness.embedder,
+            query,
+            initial_rows,
+            scope,
+            params,
+            use_vector,
+            top_k,
+        )
+    else:
+        per_k = max(1, (top_k + len(projects) - 1) // len(projects)) if top_k is not None else 6
+        initial_ref_set = {r["ref"] for r in initial_rows}
+        per_found = []
+        for _proj, p_rows, p_scope, p_params in per_project_pools:
+            p_initial = [r for r in p_rows if r["ref"] in initial_ref_set] if group_refs is not None else p_rows
+            per_found.append(
+                _retrieve(harness, trace, harness.embedder, query, p_initial, p_scope, p_params, use_vector, per_k)
+            )
+        found = []
+        seen_found = set()
+        max_len = max((len(hits) for hits in per_found), default=0)
+        for idx in range(max_len):
+            for hits in per_found:
+                if idx < len(hits):
+                    row = hits[idx]
+                    if row["ref"] not in seen_found:
+                        seen_found.add(row["ref"])
+                        found.append(row)
+                        if top_k is not None and len(found) >= top_k:
+                            break
+            if top_k is not None and len(found) >= top_k:
+                break
+
     trace.data["continuation"] = {
         "family": prior.get("family") if followup or pending_refs else None,
         "query": prior.get("query", question) if followup or pending_refs else question,
@@ -440,7 +515,7 @@ def ask(
     if not found and mode not in ("auto", "tool_agent") and not pending_refs:
         return answer("need_evidence", "当前项目在该时点缺少可用依据。")
     if (
-        not structured and group_refs is None
+        not comparison_mode and not structured and group_refs is None
         and mode != "auto"
         and "电子回执" in question
         and (mode == "tool_agent" or any(row["family"] == "receipt" for row in found))
@@ -462,8 +537,12 @@ def ask(
     context = {
         "question": question,
         "as_of": at,
-        "resolved_project": harness.m["spaces"][project]["name"],
     }
+    if comparison_mode:
+        context["resolved_projects"] = [harness.m["spaces"][p]["name"] for p in projects]
+        context["comparison_mode"] = True
+    else:
+        context["resolved_project"] = harness.m["spaces"][project]["name"]
     if group_refs is not None:
         context["group_qa"] = True
     if followup or pending_refs:
@@ -479,7 +558,10 @@ def ask(
             return answer("need_evidence", "仍缺少解决前次分歧的有效依据。")
         family = trace.data["continuation"]["family"] or active[refs[0]]["family"]
         trace.data["continuation"].update(family=family, conflict_refs=refs)
-        ticket, owner, decision = harness._ticket(project, family, "confirm", "有效条款冲突 " + " / ".join(refs))
+        ticket_space = project or (
+            active[refs[0]]["space"] if active[refs[0]]["space"] != "team" else projects[0]
+        )
+        ticket, owner, decision = harness._ticket(ticket_space, family, "confirm", "有效条款冲突 " + " / ".join(refs))
         harness.db.executemany("INSERT OR IGNORE INTO ticket_evidence(ticket,ref) VALUES(?,?)",
                                [(ticket, ref) for ref in refs])
         _log_evidence(trace, [active[ref] for ref in refs])
@@ -528,7 +610,11 @@ def ask(
                     return None
                 review = getattr(harness.model, "review_claims", None)
                 review_claims = [
-                    {**claim, "conditions": json.loads(candidates[claim["ref"]]["conditions"])}
+                    {
+                        **claim,
+                        "source_type": candidates[claim["ref"]]["source_type"],
+                        "conditions": json.loads(candidates[claim["ref"]]["conditions"]),
+                    }
                     for claim in claims
                 ]
                 assessment = review(trace, context, review_claims, alternatives) if review else None
@@ -560,7 +646,15 @@ def ask(
                     and unit in c["quote"] for c in claims
                 ):
                     fields.update(amount=amount, unit=unit)
-                return answer("answer", render_claims(claims, output["purposes"]), refs,
+                space_names = None
+                if comparison_mode or len({candidates[c["ref"]]["space"] for c in claims}) > 1:
+                    space_names = {
+                        c["ref"]: harness.m["spaces"].get(
+                            candidates[c["ref"]]["space"], {}
+                        ).get("name", candidates[c["ref"]]["space"])
+                        for c in claims
+                    }
+                return answer("answer", render_claims(claims, output["purposes"], space_names=space_names), refs,
                               renderer="verified_source_claims", **fields)
             if not structured and group_refs is not None and output["status"] == "answer":
                 if not topic or not all(tool_agent.relevant_clause(question, candidates[r]["body"])
@@ -575,11 +669,12 @@ def ask(
                     method="model_evidence_selection",
                 )
                 trace.data["continuation"]["family"] = topic["family"]
+                conflict_project = topic["space"] if (comparison_mode and topic["space"] in projects) else project
                 conflict = None if structured else _conflict(
                     harness,
                     trace,
                     answer,
-                    project,
+                    conflict_project,
                     topic,
                     rows,
                     units,
@@ -601,8 +696,11 @@ def ask(
                         decisive_citations=[ref],
                     )
                 if status == "need_evidence" and topic and proposed == ref:
+                    ticket_space = project or (
+                        topic["space"] if topic["space"] != "team" else projects[0]
+                    )
                     ticket, owner, decision = harness._ticket(
-                        project,
+                        ticket_space,
                         topic["family"],
                         "supplement",
                         f"补充 {ref} 对应的正式依据",
@@ -670,18 +768,27 @@ def ask(
                 if tool_agent.relevant_clause(question, row["body"])
             }
         first = None
+        ref = None
         problem = "irrelevant_initial_evidence" if candidates else "no_candidates"
-        if fast_rows:
+        missing_compare_project = comparison_mode and not set(projects).issubset(
+            {row["space"] for row in found}
+        )
+        if not missing_compare_project and fast_rows:
             first, problem = harness.model.generate(
                 trace, context, [item for item in evidence if item["ref"] in fast_rows]
             )
-        ref = first.get("topic_ref") if first else None
+            ref = first.get("topic_ref") if first else None
         topic = fast_rows.get(ref) if isinstance(ref, str) else None
         if first:
             pending_refs.update(reported_conflict(first, fast_rows))
-        if (
+        conflict_project = (
+            topic["space"] if (topic and comparison_mode and topic["space"] in projects) else project
+        )
+        if missing_compare_project:
+            reason = "comparison_missing_project"
+        elif (
             not structured and topic
-            and len({row["amount"] for row in _conflict_rows(project, topic, rows)}) > 1
+            and len({row["amount"] for row in _conflict_rows(conflict_project, topic, rows)}) > 1
         ):
             pending_conflict = topic
             reason = "rule_conflict"
@@ -695,6 +802,10 @@ def ask(
             reason = problem or "invalid_first_pass"
         elif first["status"] == "need_evidence":
             reason = "evidence_gap"
+        elif comparison_mode and first["status"] == "answer" and not set(projects).issubset(
+            {fast_rows[key]["space"] for key in first.get("citations", []) if key in fast_rows}
+        ):
+            reason = "comparison_missing_project"
         elif not structured and topic and any(
             EVIDENCE_CUE.search(row["body"])
             for key in {ref, *first["citations"]}
@@ -732,8 +843,13 @@ def ask(
                     read_refs=sorted(read),
                 )
             trace.data["continuation"]["family"] = pending_conflict["family"]
+            conflict_project = (
+                pending_conflict["space"]
+                if (comparison_mode and pending_conflict["space"] in projects)
+                else project
+            )
             return _conflict(
-                harness, trace, answer, project, pending_conflict, rows, units
+                harness, trace, answer, conflict_project, pending_conflict, rows, units
             )
         if receipt_exception:
             if tools_used is not None:
@@ -756,12 +872,13 @@ def ask(
             found,
             rows,
             lambda value, primary: _retrieve(
-                harness, trace, None, value, initial_rows if primary else supplemental_rows,
-                scope, params, False
+                harness, trace, harness.embedder, value, initial_rows if primary else supplemental_rows,
+                scope, params, harness.embedder is not None, top_k
             ),
             lambda row: _lineage(harness, scope, params, row, at, group_refs),
             finish_tools,
             group_search=group_refs is not None,
+            top_k=top_k,
         )
         if result is not None:
             return result

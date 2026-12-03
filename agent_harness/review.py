@@ -1,5 +1,6 @@
 """Owner review and transactional publication of verified raw-source candidates."""
 
+from datetime import datetime
 import hashlib
 import json
 import re
@@ -309,6 +310,104 @@ def publish(h, trace, actor, candidate, revision):
         h.db, status="published", release=release, ref=ref, candidate=candidate, operation=operation,
         **({"withdrawn_ref": predecessor} if operation == "withdraw" else {}),
         **({"regression": regression} if regression else {}),
+    )
+
+
+def rollback(h, trace, actor, candidate, effective_from=None):
+    from .harness import TZ, instant, tokens
+
+    row = _owned_candidate(h, actor, candidate)
+    if row is None:
+        return _deny(h, trace)
+    if row["state"] != "published" or not row["published_ref"]:
+        raise ValueError("只有已发布的规则候选才支持回退")
+    approved = json.loads(row["approval"])
+    workspace = approved["project"]
+    if not _is_owner(h, actor, workspace):
+        return _deny(h, trace)
+    operation = approved.get("operation", "replace" if approved.get("replaces") else "parallel")
+    if operation == "withdraw":
+        raise ValueError("撤回操作暂不支持自动回退，请重新导入材料发布")
+    published_ref = row["published_ref"]
+    if h.db.execute(
+        "SELECT 1 FROM knowledge_retirements WHERE ref=? AND reason='rollback' LIMIT 1",
+        (published_ref,),
+    ).fetchone():
+        raise ValueError("该次发布已执行过回退。")
+    now_at = instant(datetime.now(TZ).isoformat())
+    if effective_from is not None:
+        at = instant(effective_from)
+        if at < approved["effective_from"]:
+            raise ValueError("回退生效时刻不能早于原发布生效时刻")
+    else:
+        at = max(now_at, approved["effective_from"])
+
+    release = f"RB{candidate}"
+    if h.db.execute("SELECT 1 FROM releases WHERE name=?", (release,)).fetchone():
+        raise ValueError("该次发布已执行过回退。")
+    seq = h.db.execute(
+        "INSERT INTO releases(name,manifest_sha) VALUES(?,?)",
+        (release, h.manifest_hash),
+    ).lastrowid
+
+    predecessor = approved.get("replaces")
+    restored_ref = None
+    if predecessor:
+        old = h.db.execute(
+            """SELECT c.doc, c.family, c.body, c.amount, d.space, d.source_type, d.visibility, d.digest,
+                      coalesce(a.conditions, '{}') AS conditions
+               FROM chunks c JOIN docs d ON d.id=c.doc
+               LEFT JOIN clause_conditions a ON a.ref=c.ref
+               WHERE c.ref=?""",
+            (predecessor,),
+        ).fetchone()
+        if old is None:
+            raise ValueError("找不到待恢复的原条款")
+        doc = release
+        restored_ref = f"{doc}#{old['family']}"
+        h.db.execute(
+            "INSERT INTO docs VALUES(?,?,?,?,?,?,?)",
+            (doc, seq, old["space"], old["source_type"], old["visibility"], at[:10], old["digest"]),
+        )
+        h.db.execute(
+            "INSERT INTO readers SELECT ?, actor FROM readers WHERE doc=?",
+            (doc, old["doc"]),
+        )
+        chunk = h.db.execute(
+            "INSERT INTO chunks(ref,doc,family,body,amount,starts,replaces) VALUES(?,?,?,?,?,?,?)",
+            (restored_ref, doc, old["family"], old["body"], old["amount"], at, published_ref),
+        ).lastrowid
+        h.db.execute(
+            "INSERT INTO search(rowid,tokens) VALUES(?,?)",
+            (chunk, " ".join(tokens(row["source"] + old["body"]))),
+        )
+        h.db.execute("INSERT INTO rule_windows VALUES(?,?,?,?)", (restored_ref, at, None, published_ref))
+        conditions = json.loads(old["conditions"])
+        if conditions:
+            h.db.execute(
+                "INSERT INTO clause_conditions VALUES(?,?)",
+                (restored_ref, validated_conditions(conditions, old["body"])),
+            )
+    h.db.execute(
+        "INSERT INTO knowledge_retirements VALUES(?,?,?,?,?)",
+        (published_ref, seq, at, "rollback", restored_ref),
+    )
+    trace.log(
+        "rollback_reviewed_rule",
+        release=release,
+        candidate=candidate,
+        rolled_back_ref=published_ref,
+        restored_ref=restored_ref,
+        effective_from=at,
+    )
+    return trace.finish(
+        h.db,
+        status="rolled_back",
+        release=release,
+        candidate=candidate,
+        rolled_back_ref=published_ref,
+        restored_ref=restored_ref,
+        effective_from=at,
     )
 
 

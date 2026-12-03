@@ -7,16 +7,149 @@ import json
 import logging
 import os
 import re
+import sqlite3
 from time import time
 
-from .feishu import FeishuError
-from .harness import Trace, TZ, UNITS, instant, timestamp, tokens
+from .feishu import FeishuError, escape_lark_md, workbench_url
+from .feishu_rules import _owner_open_ids
+from .harness import Harness, Trace, TZ, UNITS, instant, timestamp, tokens
 from .model_client import ChatModel
 from .review import _import_claims, approve, publish
 
 
 def text(value):
     return {"tag": "plain_text", "content": value}
+
+
+def _md(value):
+    return {"tag": "lark_md", "content": value}
+
+
+_FEEDBACK_CARD_SQL = """
+    SELECT f.id, f.message_id, f.reporter, f.correction, f.evidence, f.candidate, f.verification,
+           f.decision, f.regression, f.owner_notified_at, f.owner_notify_after, f.owner_attempts,
+           coalesce(t.effective_question, m.question) AS question,
+           a.ref, k.family, k.amount, k.body AS current_body,
+           c.space, c.revision, c.state, c.extraction
+    FROM feishu_feedback f
+    JOIN raw_candidates c ON c.id = f.candidate
+    JOIN feishu_answer_context a ON a.message_id = f.message_id
+    JOIN feishu_bot_messages m ON m.message_id = a.message_id
+    LEFT JOIN feishu_message_turns t ON t.message_id = m.message_id
+    JOIN chunks k ON k.ref = a.ref
+"""
+
+
+def _feedback_card_row(db, candidate):
+    return db.execute(_FEEDBACK_CARD_SQL + " WHERE f.candidate=?", (candidate,)).fetchone()
+
+
+def feedback_review_card(row, project_name, *, decision=None, regression=None, reporter_name="飞书群成员"):
+    verification = json.loads(row["verification"]) if row["verification"] else {}
+    extraction = json.loads(row["extraction"]) if row["extraction"] else {}
+    proposed_rule = extraction.get("suggested_rule") or row["correction"]
+    v_status = verification.get("status", "unverified")
+    v_labels = {
+        "supported": "✅ 找到支持原文",
+        "conflicting": "⚠️ 发现冲突材料",
+        "unverified": "🔍 待人工核实",
+    }
+    v_text = verification.get("text") or "待核对原文"
+
+    if decision == "published":
+        template = "green"
+        title = f"规则反馈已核准生效 · {project_name}"
+    elif decision == "rejected":
+        template = "grey"
+        title = f"规则反馈已驳回 · {project_name}"
+    else:
+        template = "orange"
+        title = f"规则反馈待核准 · {project_name}"
+
+    elements = [
+        {
+            "tag": "div",
+            "text": _md(
+                f"**原问题**：{escape_lark_md(str(row['question']))}\n"
+                f"**成员反馈（{escape_lark_md(reporter_name)}）**：{escape_lark_md(str(row['correction']))}\n"
+                f"**依据来源**：{escape_lark_md(str(row['evidence']))}"
+            ),
+        },
+        {
+            "tag": "div",
+            "text": _md(
+                f"**AI 核验结论**：{v_labels.get(v_status, '🔍 待人工核实')}\n"
+                f"{escape_lark_md(str(v_text)[:400])}"
+            ),
+        },
+        {"tag": "hr"},
+        {
+            "tag": "div",
+            "text": _md(
+                f"**现行口径**：{escape_lark_md(str(row['current_body'])[:300])}\n"
+                f"**拟更新口径**：{escape_lark_md(str(proposed_rule)[:300])}"
+            ),
+        },
+    ]
+
+    if decision == "published":
+        if regression is None and row["regression"]:
+            regression = json.loads(row["regression"])
+        if regression:
+            elements.extend([
+                {"tag": "hr"},
+                {
+                    "tag": "div",
+                    "text": _md(
+                        f"✅ **原题自动复验通过**\n"
+                        f"{escape_lark_md(str(regression.get('answer', ''))[:400])}"
+                    ),
+                },
+            ])
+    elif decision == "rejected":
+        elements.append({
+            "tag": "note",
+            "elements": [text("已驳回此次反馈，系统继续沿用原生效口径，并将通知反馈成员。")],
+        })
+    else:
+        actions = [
+            {
+                "tag": "button",
+                "type": "primary",
+                "text": text("核准并自动复验"),
+                "value": {
+                    "action": "decide_feishu_feedback",
+                    "candidate": row["candidate"],
+                    "revision": row["revision"],
+                    "decision": "approve",
+                },
+            },
+            {
+                "tag": "button",
+                "type": "default",
+                "text": text("驳回反馈"),
+                "value": {
+                    "action": "decide_feishu_feedback",
+                    "candidate": row["candidate"],
+                    "revision": row["revision"],
+                    "decision": "reject",
+                },
+            },
+        ]
+        if url := workbench_url(row["space"], candidate=row["candidate"]):
+            actions.append({
+                "tag": "button",
+                "type": "default",
+                "text": text("去工作台编辑生效时间"),
+                "url": url,
+            })
+        elements.append({"tag": "action", "actions": actions})
+
+    return {
+        "config": {"wide_screen_mode": True, "update_multi": True},
+        "header": {"template": template, "title": text(title)},
+        "elements": elements,
+    }
 
 
 def feedback_action(db, open_id, value, fields, chat_id):
@@ -352,6 +485,121 @@ def replay_published_feedback(h, candidate, release, ref, approved):
         (json.dumps(regression, ensure_ascii=False), row["id"]),
     )
     return regression
+
+
+def send_owner_feedback_cards(h, client):
+    now = time()
+    next_check = None
+    identities = _owner_open_ids()
+    names = json.loads(os.environ.get("FEISHU_OPERATOR_NAMES", "{}"))
+    rows = h.db.execute(
+        _FEEDBACK_CARD_SQL
+        + """ WHERE f.candidate IS NOT NULL AND f.decision IS NULL
+              AND f.owner_notified_at IS NULL AND c.state='pending'
+              ORDER BY f.id"""
+    ).fetchall()
+    for row in rows:
+        if row["owner_notify_after"] > now:
+            next_check = min(next_check or row["owner_notify_after"], row["owner_notify_after"])
+            continue
+        owner = next(
+            (
+                identities[actor_id]
+                for actor_id, info in h.m["actors"].items()
+                if row["space"] in info.get("owner", []) and identities.get(actor_id)
+            ),
+            None,
+        )
+        if not owner:
+            continue
+        project_name = h.m["spaces"].get(row["space"], {}).get("name", row["space"])
+        reporter_name = names.get(row["reporter"], "飞书群成员")
+        card = feedback_review_card(row, project_name, reporter_name=reporter_name)
+        key = sha256(f"feedback-owner:{row['id']}:{owner}".encode()).hexdigest()[:40]
+        try:
+            client.send_review_card(owner, card, key)
+        except FeishuError as exc:
+            logging.warning("飞书反馈审批卡片发送失败，稍后重试：%s", exc)
+            retry = time() + min(300, 2 ** min(row["owner_attempts"] + 1, 9))
+            with h.db:
+                h.db.execute(
+                    """UPDATE feishu_feedback
+                       SET owner_attempts=owner_attempts+1, owner_notify_after=?
+                       WHERE id=? AND owner_notified_at IS NULL""",
+                    (retry, row["id"]),
+                )
+            next_check = min(next_check or retry, retry)
+        else:
+            with h.db:
+                h.db.execute(
+                    "UPDATE feishu_feedback SET owner_notified_at=? WHERE id=?",
+                    (timestamp(), row["id"]),
+                )
+    return max(0, next_check - time()) if next_check is not None else None
+
+
+def decide_from_card(db, open_id, value):
+    def reply(message, kind="error"):
+        return {"toast": {"type": kind, "content": message}}
+
+    if not isinstance(value, dict) or value.get("action") != "decide_feishu_feedback":
+        return reply("无法识别该反馈审批操作。")
+    candidate = value.get("candidate")
+    revision = value.get("revision")
+    decision = value.get("decision")
+    if type(candidate) is not int or type(revision) is not int or decision not in ("approve", "reject"):
+        return reply("卡片参数无效，请打开最新卡片。")
+    try:
+        h = Harness(db)
+        row = _feedback_card_row(db, candidate)
+        identities = _owner_open_ids()
+        actor = next(
+            (
+                actor_id
+                for actor_id, data in h.m["actors"].items()
+                if row and open_id and identities.get(actor_id) == open_id
+                and row["space"] in data.get("owner", [])
+            ),
+            None,
+        )
+        if actor is None:
+            return reply("只有项目负责人可以处理这条反馈。")
+        if row["decision"] == "published" or row["state"] == "published":
+            return reply("这条反馈已经核准生效。", "info")
+        if row["decision"] == "rejected" or row["state"] == "rejected":
+            return reply("这条反馈已经驳回。", "info")
+        if row["revision"] != revision:
+            return reply("反馈状态已更新，请刷新最新卡片。")
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            result = decide(h, actor, candidate, revision, decision)
+    except (PermissionError, ValueError) as exc:
+        return reply(str(exc))
+    except sqlite3.OperationalError:
+        return reply("审批暂时繁忙，请稍后重试。")
+
+    updated = _feedback_card_row(db, candidate)
+    names = json.loads(os.environ.get("FEISHU_OPERATOR_NAMES", "{}"))
+    project_name = h.m["spaces"].get(row["space"], {}).get("name", row["space"])
+    reporter_name = names.get(row["reporter"], "飞书群成员")
+    decision_state = "published" if decision == "approve" else "rejected"
+    regression = result.get("regression") if decision == "approve" else None
+    card = feedback_review_card(
+        updated or row,
+        project_name,
+        decision=decision_state,
+        regression=regression,
+        reporter_name=reporter_name,
+    )
+    message = (
+        "已核准更新并完成原题自动复验。"
+        if decision == "approve"
+        else "已驳回该反馈，继续沿用现行口径。"
+    )
+    return {
+        "toast": {"type": "success", "content": message},
+        "card": {"type": "raw", "data": card},
+    }
 
 
 def notify_decisions(h, client):

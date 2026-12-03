@@ -11,9 +11,21 @@ import sqlite3
 from threading import Event, Thread
 
 from .feishu import COMMENT, EDIT, due_in, enqueue, process_next
-from .feishu_bot import MESSAGE_EVENT, due_in as bot_due_in, enqueue_message, process_message
-from .feishu_feedback import feedback_action, notify_decisions, process_feedback
-from .feishu_rules import approve_from_card, send_due_cards, stage_changes
+from .feishu_bot import (
+    MESSAGE_EVENT,
+    due_in as bot_due_in,
+    enqueue_message,
+    process_message,
+    select_clarify_project,
+)
+from .feishu_feedback import (
+    decide_from_card,
+    feedback_action,
+    notify_decisions,
+    process_feedback,
+    send_owner_feedback_cards,
+)
+from .feishu_rules import approve_from_card, reject_from_card, send_due_cards, stage_changes
 from .harness import Harness, encode
 
 
@@ -23,10 +35,23 @@ CARD_ACTION = "card.action.trigger"
 
 
 def _card_response(db, notify, open_id, value, fields, chat_id):
-    if isinstance(value, dict) and value.get("action") in ("open_rule_feedback", "submit_rule_feedback"):
+    action = value.get("action") if isinstance(value, dict) else None
+    if action in ("open_rule_feedback", "submit_rule_feedback"):
         response = feedback_action(db, open_id, value, fields or {}, chat_id)
         notify.set()
         return response
+    if action == "decide_feishu_feedback":
+        response = decide_from_card(db, open_id, value)
+        if response.get("toast", {}).get("type") == "success":
+            notify.set()
+        return response
+    if action == "select_clarify_project":
+        response = select_clarify_project(db, open_id, value, chat_id)
+        if response.get("toast", {}).get("type") == "success":
+            notify.set()
+        return response
+    if action == "reject_feishu_rule":
+        return reject_from_card(db, open_id, value)
     return approve_from_card(db, open_id, value)
 
 
@@ -174,9 +199,18 @@ def _event_worker(database, client):
                     while not stop.is_set() and process_message(db, client):
                         pass
                     process_feedback(h)
+                    owner_feedback_delay = send_owner_feedback_cards(h, client)
                     notify_decisions(h, client)
-                    delays = [delay for delay in (due_in(db), bot_due_in(db), send_due_cards(h, client))
-                              if delay is not None]
+                    delays = [
+                        delay
+                        for delay in (
+                            due_in(db),
+                            bot_due_in(db),
+                            send_due_cards(h, client),
+                            owner_feedback_delay,
+                        )
+                        if delay is not None
+                    ]
                     delay = min(5, *delays) if delays else 5
                 except sqlite3.Error:
                     logging.exception("飞书事件处理失败，将自动重试")

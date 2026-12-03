@@ -8,7 +8,7 @@ import os
 import sqlite3
 from time import time
 
-from .feishu import FeishuError, _batch_events, change_target, stage_review
+from .feishu import FeishuError, _batch_events, change_target, escape_lark_md, stage_review, workbench_url
 from .harness import AMOUNT, Harness, TOPICS, TZ, Trace, UNITS, instant, timestamp, tokens
 from .raw_ingest import PENDING
 from .review import approve, publish
@@ -210,28 +210,80 @@ def _can_publish(row):
             and (row["family"] not in UNITS or row["amount"] is not None))
 
 
-def approval_card(row, published=False):
-    title = "已撤回" if published and row["kind"] == "deleted" else "已生效" if published else "规则待核准"
-    text = [{"tag": "div", "text": {"tag": "plain_text", "content":
-            "变更前\n" + (row["before"] or "新增条款") + "\n\n变更后\n" + (row["after"] or "原文段落已删除")}}]
+def approval_card(row, published=False, rejected=False):
+    if rejected:
+        title, template = "已忽略", "grey"
+    elif published:
+        title = "已撤回" if row["kind"] == "deleted" else "已生效"
+        template = "green"
+    else:
+        title, template = "规则待核准", "orange"
+
+    before_text = escape_lark_md(str(row["before"] or "新增条款"))
+    after_text = escape_lark_md(str(row["after"] or "原文段落已删除"))
+    elements = [
+        {
+            "tag": "div",
+            "text": {
+                "tag": "lark_md",
+                "content": f"**变更前**\n{before_text}\n\n**变更后**\n{after_text}",
+            },
+        }
+    ]
     if row["target_ref"]:
-        text.append({"tag": "div", "text": {"tag": "plain_text", "content":
-                     ("撤回 " if row["kind"] == "deleted" else "替代 ") + row["target_ref"]}})
-    actions = [{"tag": "button", "text": {"tag": "plain_text", "content": "打开飞书原文"},
-                "url": row["url"]}]
-    if not published and row["state"] == "pending" and _can_publish(row):
-        actions.insert(0, {"tag": "button", "type": "primary",
-                          "text": {"tag": "plain_text", "content": "核准撤回" if row["kind"] == "deleted" else "立即核准生效"},
-                          "value": {"action": "approve_feishu_rule", "candidate": row["candidate"],
-                                    "revision": row["revision"]}})
-    elif not published:
-        text.append({"tag": "div", "text": {"tag": "plain_text", "content":
-                     "请在工作台核对正式条款和适用口径。"}})
+        prefix = "撤回" if row["kind"] == "deleted" else "替代"
+        elements.append({
+            "tag": "div",
+            "text": {"tag": "lark_md", "content": f"📌 **{prefix}条款**：`{row['target_ref']}`"},
+        })
+
+    actions = []
+    if not published and not rejected and row["state"] == "pending":
+        if _can_publish(row):
+            actions.append({
+                "tag": "button",
+                "type": "primary",
+                "text": {"tag": "plain_text", "content": "核准撤回" if row["kind"] == "deleted" else "立即核准生效"},
+                "value": {
+                    "action": "approve_feishu_rule",
+                    "candidate": row["candidate"],
+                    "revision": row["revision"],
+                },
+            })
+        else:
+            elements.append({
+                "tag": "div",
+                "text": {"tag": "plain_text", "content": "请在工作台核对正式条款和适用口径。"},
+            })
+        actions.append({
+            "tag": "button",
+            "type": "default",
+            "text": {"tag": "plain_text", "content": "忽略此次改动"},
+            "value": {
+                "action": "reject_feishu_rule",
+                "candidate": row["candidate"],
+                "revision": row["revision"],
+            },
+        })
+        if url := workbench_url(row["space"], candidate=row["candidate"]):
+            actions.append({
+                "tag": "button",
+                "type": "default",
+                "text": {"tag": "plain_text", "content": "去工作台设定生效时间"},
+                "url": url,
+            })
+    elif rejected:
+        elements.append({
+            "tag": "note",
+            "elements": [{"tag": "plain_text", "content": "已标记为非规则改动，不改变现行口径且不再触发群内变更预警。"}],
+        })
+
+    actions.append({"tag": "button", "text": {"tag": "plain_text", "content": "打开飞书原文"}, "url": row["url"]})
+    elements.append({"tag": "action", "actions": actions})
     return {
         "config": {"wide_screen_mode": True, "update_multi": True},
-        "header": {"template": "green" if published else "orange", "title": {
-            "tag": "plain_text", "content": title + " · " + row["title"]}},
-        "elements": [*text, {"tag": "action", "actions": actions}],
+        "header": {"template": template, "title": {"tag": "plain_text", "content": title + " · " + row["title"]}},
+        "elements": elements,
     }
 
 
@@ -266,41 +318,53 @@ def send_due_cards(h, client):
     return max(0, next_check - time()) if next_check is not None else None
 
 
-def approve_from_card(db, open_id, value):
-    def reply(message, kind="error"):
-        return {"toast": {"type": kind, "content": message}}
+def _card_reply(message, kind="error"):
+    return {"toast": {"type": kind, "content": message}}
 
+
+def _resolve_owned_draft(h, db, open_id, candidate):
+    draft = db.execute(
+        "SELECT space,state,revision FROM raw_candidates WHERE id=?", (candidate,),
+    ).fetchone()
+    identities = _owner_open_ids()
+    actor = next(
+        (
+            actor_id
+            for actor_id, data in h.m["actors"].items()
+            if draft and open_id and identities.get(actor_id) == open_id
+            and draft["space"] in data.get("owner", [])
+        ),
+        None,
+    )
+    return draft, actor
+
+
+def approve_from_card(db, open_id, value):
     if not isinstance(value, dict) or value.get("action") != "approve_feishu_rule":
-        return reply("无法识别该审批操作。")
+        return _card_reply("无法识别该审批操作。")
     candidate, revision = value.get("candidate"), value.get("revision")
     if type(candidate) is not int or type(revision) is not int:
-        return reply("卡片缺少审核版本，请打开最新卡片。")
+        return _card_reply("卡片缺少审核版本，请打开最新卡片。")
     try:
         h = Harness(db)
         with db:
             db.execute("BEGIN IMMEDIATE")
-            draft = db.execute(
-                "SELECT space,state,revision FROM raw_candidates WHERE id=?", (candidate,),
-            ).fetchone()
-            identities = _owner_open_ids()
-            actor = next((actor for actor, data in h.m["actors"].items()
-                          if draft and open_id and identities.get(actor) == open_id
-                          and draft["space"] in data.get("owner", [])), None)
+            draft, actor = _resolve_owned_draft(h, db, open_id, candidate)
             if actor is None:
-                return reply("只有项目负责人可以核准这条规则。")
+                return _card_reply("只有项目负责人可以核准这条规则。")
             if draft["state"] == "published":
-                return reply("这条规则已经发布。", "info")
+                return _card_reply("这条规则已经发布。", "info")
             rows = _drafts(db, draft["space"], " AND r.candidate=?", (candidate,))
             if not rows or draft["state"] != "pending" or draft["revision"] != revision:
-                return reply("文档或审核版本已更新，请打开最新卡片。")
+                return _card_reply("文档或审核版本已更新，请打开最新卡片。")
             row = rows[0]
             if db.execute(
                 "SELECT 1 FROM feishu_events WHERE document=? AND processed=0 LIMIT 1",
                 (row["document"],),
             ).fetchone():
-                return reply("该文档还有更新正在同步，请稍后再试。")
+                return _card_reply("该文档还有更新正在同步，请稍后再试。")
             if not _can_publish(row):
-                return reply("这条规则需要负责人先核对正文和适用口径。")
+                return _card_reply("这条规则需要负责人先核对正文和适用口径。")
             request = {"candidate": candidate, "source": "feishu_card"}
             approved = approve(
                 h, Trace(actor, "review_approve", request), actor, candidate, row["family"],
@@ -310,10 +374,49 @@ def approve_from_card(db, open_id, value):
             )
             publish(h, Trace(actor, "review_publish", request), actor, candidate,
                     approved["result"]["revision"])
-        response = reply("条款已撤回。" if row["kind"] == "deleted" else "规则已发布，即刻生效。", "success")
+        response = _card_reply("条款已撤回。" if row["kind"] == "deleted" else "规则已发布，即刻生效。", "success")
         response["card"] = {"type": "raw", "data": approval_card(row, published=True)}
         return response
     except ValueError as exc:
-        return reply(str(exc))
+        return _card_reply(str(exc))
     except sqlite3.OperationalError:
-        return reply("审批暂时繁忙，请稍后重试。")
+        return _card_reply("审批暂时繁忙，请稍后重试。")
+
+
+def reject_from_card(db, open_id, value):
+    if not isinstance(value, dict) or value.get("action") != "reject_feishu_rule":
+        return _card_reply("无法识别该审批操作。")
+    candidate, revision = value.get("candidate"), value.get("revision")
+    if type(candidate) is not int or type(revision) is not int:
+        return _card_reply("卡片缺少审核版本，请打开最新卡片。")
+    try:
+        h = Harness(db)
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            draft, actor = _resolve_owned_draft(h, db, open_id, candidate)
+            if actor is None:
+                return _card_reply("只有项目负责人可以处理这条规则。")
+            if draft["state"] == "published":
+                return _card_reply("这条规则已经发布，无法忽略。")
+            if draft["state"] == "rejected":
+                return _card_reply("这条改动已忽略。", "info")
+            rows = _drafts(db, draft["space"], " AND r.candidate=?", (candidate,))
+            if not rows or draft["state"] != "pending" or draft["revision"] != revision:
+                return _card_reply("文档或审核版本已更新，请打开最新卡片。")
+            row = rows[0]
+            db.execute(
+                "UPDATE raw_candidates SET state='rejected', revision=revision+1 WHERE id=?",
+                (candidate,),
+            )
+            Trace(
+                actor,
+                "feishu_rule_reject",
+                {"candidate": candidate, "change_id": row["change_id"], "source": "feishu_card"},
+            ).finish(db, status="rejected", candidate=candidate)
+        response = _card_reply("已忽略此次文档改动，不改变现行口径。", "success")
+        response["card"] = {"type": "raw", "data": approval_card(row, rejected=True)}
+        return response
+    except ValueError as exc:
+        return _card_reply(str(exc))
+    except sqlite3.OperationalError:
+        return _card_reply("审批暂时繁忙，请稍后重试。")

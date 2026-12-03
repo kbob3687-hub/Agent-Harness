@@ -2,19 +2,27 @@
 
 from contextlib import closing
 from datetime import datetime
+from hashlib import sha256
 from hmac import compare_digest
 import json
 import logging
 import os
 import re
+import sqlite3
 from time import time
-from urllib.parse import urlencode, urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 
-from .feishu import SOURCE_LOOKUP, FeishuError, document_id, is_history_question
+from .feishu import (
+    SOURCE_LOOKUP,
+    FeishuError,
+    document_id,
+    escape_lark_md,
+    is_history_question,
+    workbench_url,
+)
 from .feishu_group_sources import discover, source_settings
 from .feishu_rules import pending_rules
-from .harness import TZ, encode, instant, tokens
+from .harness import Harness, TZ, encode, instant, tokens
 from .source_authority import source_authority
 from .tool_agent import ToolCallingChatModel, relevant_clause
 
@@ -37,6 +45,46 @@ COMPARE_PROJECTS = re.compile(
     r"分别|各自|对比|^(?:(?:请|帮我)\s*)?比较(?:一下)?|有什么(?:不同|区别)|有何(?:不同|区别)|区别是什么|差异"
 )
 QUOTED_TERMS = re.compile(r"[“「『]([^”」』\r\n]{2,40})[”」』]")
+HELP_COMMAND = re.compile(
+    r"^(?:帮助|help|使用说明|使用指南|怎么用|怎么使用|如何使用|你能做什么|你会什么|功能介绍|菜单|指南)[\s。！？!?~～]*$",
+    re.IGNORECASE,
+)
+CAPTURE_QUESTION_BLOCK = re.compile(
+    r"[？?]|什么|哪些|多少|吗|怎么|如何|谁|为什么|为何|哪里|哪[条个段]|是否|能否|可否|可以不"
+)
+_CAPTURE_VERB = r"(?:沉淀|收录|归档|记[录下]|总结|整理)"
+_CAPTURE_NOUN = r"(?:结论|规则|口径|决议|决定|条款|约定|共识)"
+CAPTURE_COMMAND = re.compile(
+    rf"^(?:(?:请|麻烦|帮我|帮忙|把|将).{{0,14}}?)?"
+    rf"(?:{_CAPTURE_VERB}[^。！？?\n]{{0,14}}{_CAPTURE_NOUN}"
+    rf"|{_CAPTURE_NOUN}[^。！？?\n]{{0,10}}{_CAPTURE_VERB})"
+    rf"(?:一下|下来|入库|吧|呗|哦|了)?[\s。！!~～]*$"
+)
+
+
+def is_help_command(question):
+    text = (question or "").strip()
+    return not text or bool(HELP_COMMAND.fullmatch(text))
+
+
+def is_capture_command(question):
+    text = (question or "").strip()
+    if not text or len(text) > 40 or CAPTURE_QUESTION_BLOCK.search(text):
+        return False
+    return bool(CAPTURE_COMMAND.fullmatch(text))
+
+
+def _help_result():
+    as_of = instant(datetime.now(TZ).isoformat())
+    guide = (
+        "你可以直接在群里 @我 查规则、查原文或沉淀讨论结论：\n"
+        "1. **查现行规则**：`@我 青禾普通场次的现场物料每场上限多少？`\n"
+        "2. **跨项目对比**：`@我 青禾和云帆的物料上限分别是多少？`\n"
+        "3. **查原始段落**：`@我 查原文：物料采购`\n"
+        "4. **沉淀群聊结论**：讨论定案后发送 `@我 沉淀上述结论`\n"
+        "5. **发现规则过时**：点击回答卡片底部的「🚩 反馈有误」直接提交纠错"
+    )
+    return dict(help=True, answer=guide, as_of=as_of, citations=[], pending=[])
 
 def group_actor():
     return os.getenv("FEISHU_GROUP_ACTOR", "dual").strip()
@@ -69,9 +117,7 @@ def enqueue_message(db, payload):
     for key, _ in sorted(keys, key=lambda item: len(item[0] or ""), reverse=True):
         if key:
             question = question.replace(key, "")
-    question = question.strip()
-    if not question:
-        return False
+    question = question.strip() or "帮助"
     received_at = time()
     with db:
         inserted = db.execute(
@@ -341,7 +387,7 @@ def group_answer(h, question, *, continue_from=None):
     choices = mentions or projects
     if len(choices) > 1:
         return dict(unavailable, answer="请问你查的是" + "还是".join(names[p] for p in choices) + "项目？",
-                    clarification={"projects": choices})
+                    clarification={"projects": choices, "project_names": {p: names[p] for p in choices}})
     if not choices or not question.strip() or not shared or is_history_question(question):
         return unavailable
     project = choices[0]
@@ -405,8 +451,38 @@ def _group_project_answer(h, question, as_of, project, label, visible, shared_do
         status = result.get("status")
         if result.get("space") == project and status == "conflict":
             db.commit()
-            return dict(unavailable, answer=with_cases(result["answer"]), workspace=project, project=label,
-                        ticket=result["ticket"], clarification={"workspace": project, "conflict_run": trace["run_id"]})
+            conflict_clauses, titles = [], {}
+            for ref in refs:
+                row = db.execute(
+                    """SELECT d.id,c.body,d.source_type
+                       FROM chunks c JOIN docs d ON d.id=c.doc
+                       WHERE c.ref=?""",
+                    (ref,),
+                ).fetchone()
+                if not row:
+                    continue
+                origin = visible.get(ref, (None, None))[1]
+                title = "用户反馈 · 负责人核准" if origin == "feedback" else (
+                    origin["title"] if origin is not None else h.doc_title(row["id"])
+                )
+                url = origin["url"] if origin is not None and origin != "feedback" else None
+                titles[ref] = title
+                conflict_clauses.append(dict(
+                    title=title, url=url, body=row["body"], **source_authority(row["source_type"]),
+                ))
+            conflict_answer = INTERNAL_REF.sub(
+                lambda match: titles.get(match[0], "相关条款"), result["answer"]
+            )
+            return dict(
+                unavailable,
+                answer=with_cases(conflict_answer),
+                workspace=project,
+                project=label,
+                ticket=result["ticket"],
+                owner=result.get("owner"),
+                conflict_clauses=conflict_clauses,
+                clarification={"workspace": project, "conflict_run": trace["run_id"]},
+            )
         if result.get("space") != project or status not in ("answer", "clarify", "need_evidence"):
             return fallback
         reference_only = result.get("reference_only", False)
@@ -530,81 +606,306 @@ def _ask_backend(chat_id, question, *, message_id=None):
         return json.load(response)["result"]
 
 
+def select_clarify_project(db, open_id, value, chat_id):
+    def toast(message, kind="error"):
+        return {"toast": {"type": kind, "content": message}}
+
+    if not isinstance(value, dict) or value.get("action") != "select_clarify_project":
+        return toast("无法识别该选择操作。")
+    orig_id = value.get("message_id")
+    project = value.get("project")
+    if (
+        not open_id
+        or not chat_id
+        or chat_id != os.environ.get("FEISHU_GROUP_ID")
+        or not isinstance(orig_id, str)
+        or not orig_id
+        or not isinstance(project, str)
+        or not project
+    ):
+        return toast("这条澄清请求已失效，请重新 @机器人 提问。")
+    row = db.execute(
+        """SELECT m.chat_id, m.status, t.sender_id, t.topic_id, t.reply_id, t.received_at, t.clarification
+           FROM feishu_message_turns t
+           JOIN feishu_bot_messages m ON m.message_id = t.message_id
+           WHERE t.message_id = ?""",
+        (orig_id,),
+    ).fetchone()
+    if not row or row["chat_id"] != chat_id or row["status"] != "sent":
+        return toast("这条澄清请求已失效，请重新 @机器人 提问。")
+    if row["sender_id"] != open_id:
+        return toast("请由原提问人点击选择，或直接 @机器人 提问。")
+    if not row["clarification"]:
+        return toast("这条提问已完成选择，请查看最新回复。", "info")
+    clarification = json.loads(row["clarification"])
+    options = clarification.get("projects") or []
+    if project not in options:
+        return toast("请选择有效的可选项目。")
+    now = time()
+    if now - row["received_at"] > CONTINUATION_SECONDS:
+        return toast("该提问已超过 15 分钟有效期，请重新 @机器人 提问。")
+
+    h = Harness(db)
+    if project not in h.m["spaces"] or project == "team":
+        return toast("无效的项目配置。")
+    project_name = (clarification.get("project_names") or {}).get(project) or h.m["spaces"][project]["name"]
+    synth_id = "cb_" + sha256(f"{orig_id}:{project}:{open_id}".encode()).hexdigest()[:24]
+    try:
+        with db:
+            if db.execute(
+                "SELECT 1 FROM feishu_bot_messages WHERE reply_to=? AND status='verified'",
+                (orig_id,),
+            ).fetchone():
+                return toast("已收到您的项目选择，正在查询中…", "info")
+            inserted = db.execute(
+                """INSERT INTO feishu_bot_messages(message_id,chat_id,question,ready_at,status,reply_to)
+                   VALUES(?,?,?,?,'verified',?) ON CONFLICT(message_id) DO NOTHING""",
+                (synth_id, chat_id, f"{project_name}项目", now, orig_id),
+            ).rowcount == 1
+            if inserted:
+                db.execute(
+                    """INSERT INTO feishu_message_turns(message_id,sender_id,topic_id,parent_id,received_at)
+                       VALUES(?,?,?,?,?)""",
+                    (synth_id, open_id, row["topic_id"], row["reply_id"] or orig_id, now),
+                )
+    except sqlite3.OperationalError:
+        return toast("系统正忙，请稍后再试。")
+
+    card = {
+        "config": {"wide_screen_mode": True, "update_multi": False},
+        "header": {"template": "blue", "title": {"tag": "plain_text", "content": "项目规则助手 · 已确认范围"}},
+        "elements": [
+            {
+                "tag": "div",
+                "text": {
+                    "tag": "lark_md",
+                    "content": f"✅ 已选择 **【{escape_lark_md(project_name)}】**，正在为您核查规则，请稍候…",
+                },
+            }
+        ],
+    }
+    return {
+        "toast": {"type": "success", "content": f"已选择【{project_name}】，正在查询规则…"},
+        "card": {"type": "raw", "data": card},
+    }
+
+
 def _card(result, message_id=None):
+    def clean(content):
+        return INTERNAL_REF.sub("相关条款", content)
+
     def text(content):
-        return {"tag": "plain_text", "content": INTERNAL_REF.sub("相关条款", content)}
+        return {"tag": "plain_text", "content": clean(content)}
+
+    def md(content):
+        return {"tag": "lark_md", "content": content}
 
     def label_time(value):
         return datetime.fromisoformat(value).strftime("%Y-%m-%d %H:%M") if "T" in value else value
 
-    answer = text(result["answer"][:1300])
-    if type(result.get("amount")) is int and result.get("unit"):
-        amount = rf"(?<!\d){result['amount']}\s*元(?:[/／]{re.escape(result['unit'])})?"
-        safe_answer = re.sub(r"([\\*_[\]<>])", r"\\\1", answer["content"])
-        answer = {"tag": "lark_md", "content": re.sub(amount, r"**\g<0>**", safe_answer, count=1)}
+    clarification = result.get("clarification") if isinstance(result.get("clarification"), dict) else None
+    is_help = bool(result.get("help"))
+    is_conflict = bool(result.get("ticket"))
+
+    if is_help:
+        answer = md(result["answer"])
+    else:
+        answer_text = clean(result["answer"][:1300])
+        safe_answer = escape_lark_md(answer_text)
+        if type(result.get("amount")) is int and result.get("unit"):
+            amount = rf"(?<!\d){result['amount']}\s*元(?:[/／]{re.escape(result['unit'])})?"
+            safe_answer = re.sub(amount, r"**\g<0>**", safe_answer, count=1)
+        answer = md(safe_answer)
+
     elements = []
-    if result.get("reference_only"):
-        elements.append({"tag": "div", "text": text("飞书原文快照 · 供查阅")})
+    if is_help:
+        elements.append({"tag": "div", "text": md("👋 **你好！我是团队项目规则助手**")})
+    elif is_conflict:
+        project_label = escape_lark_md(str(result.get("project") or ""))
+        owner_label = escape_lark_md(str(result.get("owner") or "项目负责人"))
+        elements.append({
+            "tag": "div",
+            "text": md(
+                f"🔴 **发现同级正式条款冲突，已暂停定案** · 项目「{project_label}」\n"
+                f"已自动建单 **#{result['ticket']}**，指派负责人：**{owner_label}**"
+            ),
+        })
+    elif result.get("reference_only"):
+        elements.append({"tag": "div", "text": md("📄 **飞书原文快照** · 供查阅")})
     elif result.get("demo"):
-        project = f" · {result['project']}" if result.get("project") else ""
-        elements.append({"tag": "div", "text": text(f"联展演练{project} · 模拟材料")})
-    elif result["citations"] and not result.get("comparison"):
+        project = f" · {escape_lark_md(result['project'])}" if result.get("project") else ""
+        elements.append({"tag": "div", "text": md(f"🧪 **联展演练{project}** · 模拟材料")})
+    elif result.get("comparison"):
+        elements.append({"tag": "div", "text": md(f"📊 **多项目口径对比** · 查询时点 {label_time(result['as_of'])}")})
+    elif clarification:
+        project_label = f" · 项目「{escape_lark_md(result['project'])}」" if result.get("project") else ""
+        elements.append({"tag": "div", "text": md(f"🔵 **需要补充查询条件**{project_label}")})
+    elif result["citations"]:
         source = result["citations"][0]
         window = f"{label_time(source['starts'])} 起"
         if source["ends"]:
             window += f" 至 {label_time(source['ends'])} 前"
-        elements.append({"tag": "div", "text": text(
-            f"🟢 生效中 · 项目[{result['project']}] | 适用时间（北京时间） 自 {window}执行\n查询时点 {label_time(result['as_of'])}")})
+        elements.append({
+            "tag": "div",
+            "text": md(
+                f"🟢 **生效中** · 项目「{escape_lark_md(str(result.get('project') or ''))}」"
+                f" | 适用时间（北京时间） 自 {window}执行\n查询时点 {label_time(result['as_of'])}"
+            ),
+        })
+    else:
+        elements.append({"tag": "div", "text": md("📌 **规则核查结果**")})
+
     elements.append({"tag": "div", "text": answer})
+
     if result["citations"]:
+        max_len = 400 if result.get("reference_only") else 180
         for item in result["citations"][:4 if result.get("demo") else 3]:
             paragraph = f"第 {item['paragraph']} 段" if item.get("paragraph") else ""
             label = f" · {item['source_label']} {item['source_weight']}/4" if item.get("source_label") else ""
-            excerpt = "\n" + item["body"][:400] if item.get("body") else ""
-            elements.append({"tag": "div", "text": text(
-                f"📎 依据来源：《{item['title']}》{paragraph}{label}{excerpt}")})
+            raw_body = clean(item.get("body") or "")
+            trimmed = raw_body[:max_len] + ("…" if len(raw_body) > max_len else "")
+            excerpt = "\n" + escape_lark_md(trimmed) if trimmed else ""
+            elements.append({
+                "tag": "div",
+                "text": md(f"📎 **依据来源**：《{escape_lark_md(item['title'])}》{paragraph}{label}{excerpt}"),
+            })
+
     links = {}
-    for item in result.get("historical_cases", []):
-        elements.append({"tag": "div", "text": text(f"📎 历史复盘来源：《{item['title']}》")})
-    for item in result.get("advisory_sources", []):
-        elements.append({"tag": "div", "text": text(f"📎 适用条件参考：《{item['title']}》\n{item['body'][:400]}")})
-    for item in [*result["citations"], *result.get("historical_cases", []), *result.get("advisory_sources", [])]:
-        if item["url"]:
+    if result.get("conflict_clauses"):
+        elements.append({"tag": "hr"})
+        for item in result["conflict_clauses"][:4]:
+            label = f" · {item['source_label']} {item['source_weight']}/4" if item.get("source_label") else ""
+            raw_body = clean(item.get("body") or "")
+            trimmed = raw_body[:180] + ("…" if len(raw_body) > 180 else "")
+            elements.append({
+                "tag": "div",
+                "text": md(f"⚖️ **冲突条款**：《{escape_lark_md(item['title'])}》{label}\n{escape_lark_md(trimmed)}"),
+            })
+            if item.get("url"):
+                links[item["url"]] = item["title"]
+
+    extra_cases = result.get("historical_cases", [])
+    extra_advisory = result.get("advisory_sources", [])
+    extra_pending = result.get("pending", [])
+    if extra_cases or extra_advisory or extra_pending:
+        elements.append({"tag": "hr"})
+
+    for item in extra_cases:
+        elements.append({"tag": "div", "text": md(f"📎 **历史复盘来源**：《{escape_lark_md(item['title'])}》")})
+    for item in extra_advisory:
+        raw_body = clean(item.get("body") or "")
+        trimmed = raw_body[:180] + ("…" if len(raw_body) > 180 else "")
+        elements.append({
+            "tag": "div",
+            "text": md(f"📎 **适用条件参考**：《{escape_lark_md(item['title'])}》\n{escape_lark_md(trimmed)}"),
+        })
+    for item in [*result["citations"], *extra_cases, *extra_advisory]:
+        if item.get("url"):
             links[item["url"]] = item["title"]
-    for item in result.get("pending", []):
-        elements.append({"tag": "div", "text": text(
-            f"⚠️ 变更预警：《{item['title']}》待负责人核准，尚未生效\n"
-            f"飞书记录的编辑者：{item['editor']}\n{item['text']}")})
-        links[item["url"]] = item["title"]
+    for item in extra_pending:
+        raw_pending = clean(item.get("text") or "")
+        trimmed = raw_pending[:240] + ("…" if len(raw_pending) > 240 else "")
+        elements.append({
+            "tag": "div",
+            "text": md(
+                f"⚠️ **变更预警**：《{escape_lark_md(item['title'])}》待负责人核准，尚未生效\n"
+                f"飞书记录的编辑者：{escape_lark_md(item['editor'])}\n{escape_lark_md(trimmed)}"
+            ),
+        })
+        if item.get("url"):
+            links[item["url"]] = item["title"]
+
+    notes = []
     if result.get("tool_rounds", 0) > (0 if result.get("demo") else 1):
-        elements.append({"tag": "note", "elements": [
-            text(f"🔍 检索轨迹：共 {result['tool_rounds']} 轮 Tool Calling"),
-        ]})
-    actions = [{"tag": "button", "type": "default", "text": text("📄 查看飞书原文"), "url": link}
-               for link in links]
-    if (workbench := os.environ.get("FEISHU_WORKBENCH_URL", "").strip()) and result.get("workspace") and not (
-        result.get("demo") or result.get("comparison")
+        notes.append(text(f"🔍 检索轨迹：共 {result['tool_rounds']} 轮 Tool Calling"))
+    if clarification and not is_conflict:
+        tip = (
+            "💡 点击下方按钮即可直接查询对应项目；也可直接回复项目名。"
+            if clarification.get("projects")
+            else "💡 请直接回复本条消息补充说明，无需重复整句问题。"
+        )
+        notes.append(text(tip))
+    if notes:
+        elements.append({"tag": "note", "elements": notes})
+
+    actions = []
+    if message_id and clarification and not is_conflict and (projects := clarification.get("projects")):
+        project_names = clarification.get("project_names") or {}
+        for index, project_id in enumerate(projects):
+            label = project_names.get(project_id, project_id)
+            actions.append({
+                "tag": "button",
+                "type": "primary" if index == 0 else "default",
+                "text": text(f"查{label}项目"),
+                "value": {
+                    "action": "select_clarify_project",
+                    "message_id": message_id,
+                    "project": project_id,
+                },
+            })
+    actions.extend(
+        {"tag": "button", "type": "default", "text": text("📄 查看飞书原文"), "url": link}
+        for link in links
+    )
+    if (
+        result.get("workspace")
+        and not (result.get("demo") or result.get("comparison"))
+        and (url := workbench_url(result["workspace"], change=result.get("change_id"), strict=True))
     ):
-        base = urlsplit(workbench)
-        if base.scheme != "https" or not base.netloc:
-            raise ValueError("请配置可在飞书打开的 HTTPS FEISHU_WORKBENCH_URL")
-        params, anchor = {"tab": "governance", "workspace": result["workspace"]}, ""
-        if change := result.get("change_id"):
-            params["change"] = change
-            anchor = f"feishu-change-{change}"
-        url = urlunsplit((base.scheme, base.netloc, base.path or "/", urlencode(params), anchor))
-        actions.append({"tag": "button", "type": "default", "text": text("🔍 查看工作台 Diff 与 Trace"),
-                        "url": url})
+        actions.append({"tag": "button", "type": "default", "text": text("🔍 查看工作台 Diff 与 Trace"), "url": url})
     if message_id and result.get("feedback"):
-        actions.append({"tag": "button", "type": "default", "text": text("🚩 反馈有误"),
-                        "value": {"action": "open_rule_feedback", "message_id": message_id}})
+        actions.append({
+            "tag": "button",
+            "type": "default",
+            "text": text("🚩 反馈有误"),
+            "value": {"action": "open_rule_feedback", "message_id": message_id},
+        })
     if actions:
         elements.append({"tag": "action", "actions": actions})
-    return {"config": {"wide_screen_mode": True, "update_multi": False},
-            "header": {"template": ("orange" if result.get("pending") else
-                                    "green" if result["citations"] and not result.get("reference_only") else "grey"),
-                       "title": text("项目规则助手")},
-            "elements": elements}
+
+    if is_help:
+        template, title = "blue", "项目规则助手 · 使用指南"
+    elif is_conflict:
+        template, title = "red", "项目规则助手 · 规则冲突待确认"
+    elif extra_pending:
+        template, title = "orange", "项目规则助手 · 含待核准变更"
+    elif clarification:
+        template, title = "blue", "项目规则助手 · 请补充查询范围"
+    elif result.get("comparison"):
+        template, title = "indigo", "项目规则助手 · 多项目口径对比"
+    elif result["citations"] and not result.get("reference_only"):
+        template, title = "green", "项目规则助手 · 生效口径"
+    else:
+        template, title = "grey", "项目规则助手"
+
+    return {
+        "config": {"wide_screen_mode": True, "update_multi": False},
+        "header": {"template": template, "title": text(title)},
+        "elements": elements,
+    }
+
+
+def _start_reaction(client, message_id):
+    if not message_id.startswith("om_") or not callable(getattr(client, "add_reaction", None)):
+        return None
+    try:
+        reaction_id = client.add_reaction(message_id, "EYES")
+    except FeishuError as exc:
+        logging.warning("添加思考中表情失败：%s", exc)
+        return None
+    return reaction_id if isinstance(reaction_id, str) and reaction_id else None
+
+
+def _finish_reaction(client, message_id, reaction_id):
+    if not message_id.startswith("om_"):
+        return
+    try:
+        if reaction_id and callable(getattr(client, "delete_reaction", None)):
+            client.delete_reaction(message_id, reaction_id)
+        if reaction_id and callable(getattr(client, "add_reaction", None)):
+            client.add_reaction(message_id, "DONE")
+    except FeishuError as exc:
+        logging.warning("更新完成表情失败：%s", exc)
 
 
 def process_message(db, client):
@@ -620,12 +921,15 @@ def process_message(db, client):
                 db.execute("UPDATE feishu_bot_messages SET status='ignored' WHERE message_id=?",
                            (row["message_id"],))
             return True
+        reply_target = row["reply_to"] or row["message_id"]
         has_turn = db.execute("SELECT 1 FROM feishu_message_turns WHERE message_id=?",
                               (row["message_id"],)).fetchone()
         bridge = {"message_id": row["message_id"]} if has_turn else {}
-        if row["question"].rstrip("。！!") == "沉淀上述结论":
+        reaction_id = _start_reaction(client, reply_target)
+        if is_help_command(row["question"]):
+            result = _help_result()
+        elif is_capture_command(row["question"]):
             from .feishu_capture import capture_discussion
-            from .harness import Harness
             result = capture_discussion(Harness(db), client, row, group_actor())
         else:
             result = _ask_backend(row["chat_id"], row["question"], **bridge)
@@ -636,7 +940,13 @@ def process_message(db, client):
                        ON CONFLICT(message_id) DO NOTHING""",
                     (row["message_id"], feedback["ref"], feedback["shared_source"]),
                 )
-        reply_id = client.reply_card(row["message_id"], _card(result, row["message_id"]))
+        card = _card(result, row["message_id"])
+        reply_id = (
+            client.reply_card(reply_target, card, row["message_id"])
+            if reply_target != row["message_id"]
+            else client.reply_card(reply_target, card)
+        )
+        _finish_reaction(client, reply_target, reaction_id)
         with db:
             db.execute("UPDATE feishu_bot_messages SET status='sent',last_error=NULL WHERE message_id=?",
                        (row["message_id"],))

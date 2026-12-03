@@ -6,7 +6,7 @@ import { blindModes, clockInput, errorMessage, modeNames } from '../workbench'
 import { BlindArchive, SupportingArchives } from './EvalArchive'
 import './EvalWorkbench.css'
 
-const modes = [...blindModes, 'auto', 'template']
+const modes = ['bare', 'rag', 'flat_rag', 'scoped_rag', 'scoped_bm25', 'hybrid', 'auto', 'template'] as const
 
 export function EvalWorkbench({ actor, workspace, asOf, release, meta }: {
   actor: string; workspace: string; asOf: string; release: string; meta: MetaResponse | null;
@@ -33,7 +33,7 @@ export function EvalWorkbench({ actor, workspace, asOf, release, meta }: {
     ?? meta?.presets.find((item) => item.workspace === workspace)
   const question = draft ?? example?.question ?? ''
   const context = [project, actorName, clockInput(asOf).replace('T', ' ') + '（北京时间）', release || '最新发布'].join(' · ')
-  const available = (selected ?? (hasKey ? blindModes : ['template'])).filter((mode) => hasKey || mode === 'template')
+  const available = (selected ?? (hasKey ? [...blindModes] : ['template'])).filter((mode) => hasKey || mode === 'template')
   async function compare(e: FormEvent) {
     e.preventDefault()
     if (busy || !meta || !asOf || !question.trim() || !available.length) return
@@ -48,7 +48,8 @@ export function EvalWorkbench({ actor, workspace, asOf, release, meta }: {
     finally { setBusy(false) }
   }
   return <section className="eval-page shell-width">
-    <BlindArchive archive={loaded?.blind_eval} loaded={Boolean(loaded)} error={loadError}
+    <BlindArchive archive={loaded?.blind_eval} synonym={loaded?.synonym_ablation}
+      loaded={Boolean(loaded)} error={loadError}
       onRetry={() => { setLoadError(''); setAttempt((value) => value + 1) }} />
     {loaded && <SupportingArchives archive={loaded} />}
     <section className="eval-section eval-live" id="eval-live" aria-labelledby="eval-live-title">

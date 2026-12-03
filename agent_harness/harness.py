@@ -1,5 +1,6 @@
 """Scoped knowledge QA and a local subsidy demonstration."""
 
+from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 import hashlib
@@ -50,6 +51,9 @@ MENTIONED_AMOUNT = re.compile(r"(?<![\d.])(\d+)\s*元")
 PROPOSAL_LANGUAGE = re.compile(r"建议|提议|待议|拟议|讨论|听说|未签发|未获批准")
 START = re.compile(r"(?:自\s*)?(\d+)\s*月\s*(\d+)\s*日\s*(\d{1,2}):(\d{2})\s*起")
 REPLACES = re.compile(r"替代\s*([A-Z]\d+#[a-z]+)")
+COMPARE_INTENT = re.compile(
+    r"对比|比较|区别|差异|分别|各自|哪个(?:更)?[高低多少快慢]|哪边|哪家|两[个家边]|都(?:是|按|怎么|要)"
+)
 
 
 def encode(value):
@@ -161,6 +165,7 @@ class Harness:
         db.row_factory = sqlite3.Row
         db.executescript(SCHEMA.read_text("utf-8"))
         self._migrate_tickets()
+        self._migrate_feishu_tables()
         raw = (pack / "config/manifest.json").read_bytes()
         self.manifest_hash = sha(raw)
         self.m = json.loads(raw)
@@ -246,6 +251,12 @@ class Harness:
         trace = Trace(actor, "review_publish", {"candidate": candidate, "revision": revision})
         return publish(self, trace, actor, candidate, revision)
 
+    def review_rollback(self, actor, candidate, effective_from=None):
+        from .review import rollback
+
+        trace = Trace(actor, "review_rollback", {"candidate": candidate, "effective_from": effective_from})
+        return rollback(self, trace, actor, candidate, effective_from=effective_from)
+
     def feishu_history(self, actor, workspace, start, end, document=None):
         from .feishu import history
 
@@ -259,6 +270,10 @@ class Harness:
             "SELECT title FROM feishu_source_versions WHERE indexed_doc=?", (doc,)
         ).fetchone():
             return source["title"]
+        if doc.startswith("RB") and doc[2:].isdigit():
+            row = self.db.execute("SELECT source FROM raw_candidates WHERE id=?", (int(doc[2:]),)).fetchone()
+            if row:
+                return f"回退恢复 · {row['source']}"
         row = self.db.execute(
             "SELECT r.source FROM raw_candidates r JOIN chunks c ON c.ref=r.published_ref WHERE c.doc=?",
             (doc,),
@@ -282,6 +297,30 @@ class Harness:
             self.db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS open_ticket_by_kind
                 ON tickets(space,family,kind,proposal) WHERE status='open'""")
             self.db.execute("DROP INDEX IF EXISTS open_proposal")
+
+    def _migrate_feishu_tables(self):
+        bot_cols = {
+            row["name"] for row in self.db.execute("PRAGMA table_info(feishu_bot_messages)")
+        }
+        fb_cols = {
+            row["name"] for row in self.db.execute("PRAGMA table_info(feishu_feedback)")
+        }
+        statements = []
+        if "reply_to" not in bot_cols:
+            statements.append("ALTER TABLE feishu_bot_messages ADD COLUMN reply_to TEXT")
+        for col, sql in (
+            ("owner_notified_at", "ALTER TABLE feishu_feedback ADD COLUMN owner_notified_at TEXT"),
+            ("owner_notify_after", "ALTER TABLE feishu_feedback ADD COLUMN owner_notify_after REAL NOT NULL DEFAULT 0"),
+            ("owner_attempts", "ALTER TABLE feishu_feedback ADD COLUMN owner_attempts INTEGER NOT NULL DEFAULT 0"),
+        ):
+            if col not in fb_cols:
+                statements.append(sql)
+        if not statements:
+            return
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            for sql in statements:
+                self.db.execute(sql)
 
     def _release(self, name=None):
         row = (
@@ -459,6 +498,35 @@ class Harness:
             project = projects[0] if len(projects) == 1 else None
         return (project, "ok") if project in names else (None, "clarify")
 
+    def _scope_projects(self, actor, workspace, question, prior_project=None):
+        """Resolve one target project or multiple projects for an explicit comparison."""
+        member = self.m["actors"].get(actor, {}).get("member", [])
+        names = {s: v["name"] for s, v in self.m["spaces"].items() if s != "team"}
+        mentions = [s for s, n in names.items() if n in question]
+        focus = [
+            s
+            for s in mentions
+            if re.search(
+                r"(?:只问|只看|仅问|换到|切到|改查|这次(?:是|问|查)?|本次(?:是|问|查)?)\s*"
+                + re.escape(names[s]),
+                question,
+            )
+        ]
+        if len(focus) == 1:
+            mentions = focus
+        if (
+            any(s not in member for s in mentions)
+            or (workspace and workspace not in member)
+            or not member
+        ):
+            return [], "deny"
+        if len(mentions) > 1 and COMPARE_INTENT.search(question):
+            return mentions, "compare"
+        project, status = self._scope(actor, workspace, question, prior_project)
+        if status == "ok":
+            return [project], "ok"
+        return [], status
+
     def _readable(self, actor, release_seq, project=None, *, group_refs=None):
         spaces = self.m["actors"].get(actor, {}).get("member", [])
         if project is not None:
@@ -474,7 +542,7 @@ class Harness:
             params += (encode(list(group_refs)),)
         return clause, params
 
-    def _rank(self, query, clause, params):
+    def _rank(self, query, clause, params, limit=10):
         expression = " OR ".join('"' + term + '"' for term in tokens(query))
         if not expression:
             return []
@@ -482,8 +550,8 @@ class Harness:
             """SELECT c.ref,c.body,d.space,d.source_type,d.recorded_on,bm25(search) AS score
                FROM search JOIN chunks c ON c.id=search.rowid JOIN docs d ON c.doc=d.id"""
             + clause
-            + " AND search MATCH ? ORDER BY score,c.ref LIMIT 10",
-            (*params, expression),
+            + " AND search MATCH ? ORDER BY score,c.ref LIMIT ?",
+            (*params, expression, limit),
         ).fetchall()
 
     def _evidence(self, row):
@@ -620,6 +688,7 @@ class Harness:
                 return {
                     **intent,
                     "project": run["result"].get("space"),
+                    "projects": run["result"].get("spaces"),
                     "workspace": request.get("workspace"),
                     "asked_as_of": request.get("asked_as_of", request["as_of"]),
                     "as_of": request["as_of"],
@@ -646,7 +715,7 @@ class Harness:
 
     def _with_outdated_notice(self, trace, message, project, at, refs, fields):
         decisive = fields.get("decisive_citations", refs)
-        if not decisive or not fields.get("family"):
+        if not project or not decisive or not fields.get("family"):
             return message
         placeholders = ",".join("?" for _ in decisive)
         ticket = self.db.execute(
@@ -728,7 +797,66 @@ class Harness:
                 release=release,
             )
 
-    def _baseline(self, trace, actor, workspace, snap, context, mode):
+    def _baseline_retrieve(self, trace, query, clause, params, k, *, log=True):
+        """Retrieve baseline chunks without rule-window, authority, or conflict filtering."""
+        if self.embedder is None:
+            ranked = self._rank(query, clause, params, limit=k)
+            method = "FTS5/BM25"
+            candidates = [
+                dict(ref=row["ref"], space=row["space"], score=row["score"])
+                for row in ranked
+            ]
+            if log:
+                trace.log("retrieve", method=method, top_k=k, candidates=candidates)
+            return ranked, method, {row["ref"]: row["score"] for row in ranked}
+
+        method = "FTS5/BM25+BGE/cosine+RRF"
+        rows = self.db.execute(
+            """SELECT c.ref,c.doc,c.body,d.space,d.source_type,d.recorded_on
+               FROM chunks c JOIN docs d ON c.doc=d.id"""
+            + clause
+            + " ORDER BY c.ref",
+            params,
+        ).fetchall()
+        if not rows:
+            if log:
+                trace.log(
+                    "retrieve",
+                    method=method,
+                    embedding=self.embedder.name,
+                    top_k=k,
+                    candidates=[],
+                )
+            return [], method, {}
+
+        by_ref = {row["ref"]: row for row in rows}
+        bm25_rows = self._rank(query, clause, params, limit=max(10, k * 2))
+        bm25_channel = [(row["ref"], row["score"]) for row in bm25_rows]
+        texts = [f"{self.doc_title(row['doc'])}\n{row['body']}" for row in rows]
+        scores = self.embedder.scores(query, texts)
+        vec_channel = sorted(
+            zip(by_ref, scores, strict=True), key=lambda item: (-item[1], item[0])
+        )[: max(12, k * 2)]
+        fused = defaultdict(float)
+        for channel in (bm25_channel, vec_channel):
+            for rank, (ref, _) in enumerate(channel, 1):
+                fused[ref] += 1 / (60 + rank)
+        references = sorted(fused, key=lambda ref: (-fused[ref], ref))[:k]
+        ranked = [by_ref[ref] for ref in references]
+        if log:
+            trace.log(
+                "retrieve",
+                method=method,
+                embedding=self.embedder.name,
+                top_k=k,
+                candidates=[
+                    dict(ref=ref, space=by_ref[ref]["space"], rrf=fused[ref])
+                    for ref in references
+                ],
+            )
+        return ranked, method, dict(fused)
+
+    def _baseline(self, trace, actor, workspace, snap, context, mode, top_k=None):
         members = self.m["actors"].get(actor, {}).get("member", [])
         if not members or (workspace and workspace not in members):
             trace.log("retrieval_skipped", reason="scope_denied")
@@ -736,13 +864,14 @@ class Harness:
                 self.db, status="deny", answer="当前无访问权限。", citations=[]
             )
         evidence = []
+        extra = {}
+        query = " ".join(
+            [turn["user"] for turn in context.get("history", [])]
+            + [context["question"]]
+        )
         if mode == "rag":
             clause, params = self._readable(actor, snap["seq"], workspace)
-            query = " ".join(
-                [turn["user"] for turn in context.get("history", [])]
-                + [context["question"]]
-            )
-            ranked = self._rank(query, clause, params)
+            ranked = self._rank(query, clause, params, limit=top_k or 10)
             trace.log(
                 "retrieve",
                 method="FTS5/BM25",
@@ -752,7 +881,96 @@ class Harness:
                 ],
             )
             evidence = [self._evidence(row) for row in ranked]
+        elif mode == "flat_rag":
+            clause, params = self._readable(actor, snap["seq"], None)
+            ranked, _, _ = self._baseline_retrieve(
+                trace, query, clause, params, top_k or 10
+            )
+            evidence = [self._evidence(row) for row in ranked]
+        elif mode == "scoped_rag":
+            projects, scope_status = self._scope_projects(
+                actor, workspace, context["question"]
+            )
+            trace.log(
+                "scope",
+                decision=scope_status,
+                project=projects[0] if len(projects) == 1 else None,
+                projects=projects,
+            )
+            if scope_status == "deny":
+                trace.log("retrieval_skipped", reason="scope_denied")
+                return trace.finish(
+                    self.db, status="deny", answer="当前无访问权限。", citations=[]
+                )
+            if scope_status == "clarify":
+                return trace.finish(
+                    self.db,
+                    status="clarify",
+                    answer="请指定本次查询的一个项目。",
+                    citations=[],
+                )
+            k = top_k or 10
+            if len(projects) == 1:
+                clause, params = self._readable(actor, snap["seq"], projects[0])
+                ranked, _, _ = self._baseline_retrieve(trace, query, clause, params, k)
+                context["resolved_project"] = self.m["spaces"][projects[0]]["name"]
+            else:
+                per_k = max(2, k // len(projects))
+                per_hits = []
+                all_scores = {}
+                method = "FTS5/BM25"
+                for proj in projects:
+                    clause, params = self._readable(actor, snap["seq"], proj)
+                    hits, method, scores = self._baseline_retrieve(
+                        trace, query, clause, params, per_k, log=False
+                    )
+                    per_hits.append(hits)
+                    for ref, val in scores.items():
+                        all_scores.setdefault(ref, val)
+                ranked = []
+                seen_refs = set()
+                pointers = [0] * len(per_hits)
+                while len(ranked) < k:
+                    progressed = False
+                    for idx, hits in enumerate(per_hits):
+                        while pointers[idx] < len(hits) and hits[pointers[idx]]["ref"] in seen_refs:
+                            pointers[idx] += 1
+                        if pointers[idx] < len(hits):
+                            row = hits[pointers[idx]]
+                            pointers[idx] += 1
+                            seen_refs.add(row["ref"])
+                            ranked.append(row)
+                            progressed = True
+                            if len(ranked) >= k:
+                                break
+                    if not progressed:
+                        break
+                score_key = "score" if self.embedder is None else "rrf"
+                trace.log(
+                    "retrieve",
+                    method=method,
+                    embedding=self.embedder.name if self.embedder is not None else None,
+                    top_k=k,
+                    candidates=[
+                        {
+                            "ref": row["ref"],
+                            "space": row["space"],
+                            score_key: all_scores.get(row["ref"]),
+                        }
+                        for row in ranked
+                    ],
+                )
+                context["resolved_projects"] = [
+                    self.m["spaces"][p]["name"] for p in projects
+                ]
+                context["comparison_mode"] = True
+            evidence = [self._evidence(row) for row in ranked]
+            extra = {
+                "space": projects[0] if len(projects) == 1 else None,
+                "spaces": projects,
+            }
         else:
+            context["bare_no_evidence"] = True
             trace.log("retrieval_skipped", reason="bare_model")
 
         # All data for the chosen release is in memory before the remote call.
@@ -778,6 +996,7 @@ class Harness:
                 answer="模型调用或输出解析失败。",
                 citations=[],
                 model_status=problem,
+                **extra,
             )
         return trace.finish(
             self.db,
@@ -786,6 +1005,7 @@ class Harness:
                 for key in ("status", "answer", "citations", "amount", "unit")
             },
             model_status="ok",
+            **extra,
         )
 
     def ask(
@@ -800,12 +1020,17 @@ class Harness:
         continue_from=None,
         group_refs=None,
         on_trace=None,
+        top_k=None,
     ):
         from .feishu import SOURCE_LOOKUP, answer_history, is_history_question
 
         mode = "hybrid" if mode == "harness" else "template" if mode == "subsidy_demo" else mode
 
-        if group_refs is None and mode not in ("bare", "rag") and is_history_question(question):
+        if (
+            group_refs is None
+            and mode not in ("bare", "rag", "flat_rag", "scoped_rag")
+            and is_history_question(question)
+        ):
             trace = Trace(
                 actor, "ask", dict(question=question, workspace=workspace, as_of=as_of, mode=mode),
                 on_event=on_trace,
@@ -814,16 +1039,19 @@ class Harness:
             return trace.finish(self.db, **answer_history(self, actor, workspace, question, as_of))
         snap = self._release(release)
         at = instant(as_of)
+        request_data = dict(
+            question=question,
+            workspace=workspace,
+            as_of=at,
+            release=snap["name"],
+            mode=mode,
+        )
+        if top_k is not None:
+            request_data["top_k"] = top_k
         tr = Trace(
             actor,
             "ask",
-            dict(
-                question=question,
-                workspace=workspace,
-                as_of=at,
-                release=snap["name"],
-                mode=mode,
-            ),
+            request_data,
             on_event=on_trace,
         )
         context = {
@@ -845,13 +1073,13 @@ class Harness:
             raise ValueError("此模式需要配置模型")
         if history:
             tr.data["request"]["history"] = list(history)
-        if mode in ("bare", "rag"):
+        if mode in ("bare", "rag", "flat_rag", "scoped_rag"):
             if history:
                 context["history"] = list(history)
-            return self._baseline(tr, actor, workspace, snap, context, mode)
+            return self._baseline(tr, actor, workspace, snap, context, mode, top_k=top_k)
         if mode in ("auto", "hybrid", "scoped_bm25", "tool_agent"):
             return hybrid.ask(
-                self, tr, snap, actor, workspace, question, at, mode, continue_from, UNITS, group_refs
+                self, tr, snap, actor, workspace, question, at, mode, continue_from, UNITS, group_refs, top_k=top_k
             )
 
         if mode != "template":
@@ -1255,6 +1483,6 @@ class Harness:
 def execute(db, h, command, **params):
     # The write lock covers deduplication, snapshot activation and trace persistence.
     with db:
-        baseline = command == "ask" and params.get("mode") in ("bare", "rag")
+        baseline = command == "ask" and params.get("mode") in ("bare", "rag", "flat_rag", "scoped_rag")
         db.execute("BEGIN" if baseline else "BEGIN IMMEDIATE")
         return getattr(h, command)(**params)

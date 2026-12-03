@@ -90,3 +90,40 @@ class DiscussionCaptureTests(unittest.TestCase):
         self.assertTrue(process_message(self.db, self.client))
         self.client.send_review_card.assert_not_called()
         self.assertEqual(self.db.execute("SELECT count(*) FROM raw_candidates").fetchone()[0], 0)
+
+    def test_natural_capture_phrases_and_question_guard(self):
+        from agent_harness.feishu_bot import is_capture_command
+
+        for phrase in (
+            "沉淀上述结论",
+            "把刚才讨论的结论沉淀一下",
+            "帮我记录刚才定下来的规则",
+            "总结一下上面的口径",
+            "收录刚才讨论的规则！",
+        ):
+            with self.subTest(capture=phrase):
+                self.assertTrue(is_capture_command(phrase))
+
+        for question in (
+            "上次例会总结了什么规则？",
+            "怎么沉淀结论？",
+            "上次例会总结的规则生效了吗",
+            "请按照刚才总结的规则执行报销",
+            "青禾记录的规则有哪些",
+        ):
+            with self.subTest(normal_qa=question):
+                self.assertFalse(is_capture_command(question))
+
+        natural_event = event()
+        natural_event["event"]["message"]["message_id"] = "om_natural_capture"
+        natural_event["event"]["message"]["content"] = json.dumps({"text": "@_bot 把刚才讨论的结论沉淀一下"})
+        self.client.discussion_messages.return_value = [
+            *messages(),
+            dict(message_id="om_natural_capture", create_time="5", msg_type="text", chat_id="oc_demo",
+                 sender={"sender_type": "user"}, body={"content": json.dumps({"text": "把刚才讨论的结论沉淀一下"})}),
+        ]
+        self.assertTrue(enqueue_message(self.db, natural_event))
+        with patch("agent_harness.feishu_bot._ask_backend") as ask:
+            self.assertTrue(process_message(self.db, self.client))
+        ask.assert_not_called()
+        self.client.send_review_card.assert_called_once()
