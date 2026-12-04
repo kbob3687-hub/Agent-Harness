@@ -1,4 +1,4 @@
-# Agent Harness
+Agent Harness
 
 面向多项目运营团队的知识问答与审核工作台，采用**飞书群零切换交互 + Web 治理工作台**双端协同架构，支持规则检索、权限隔离、冲突裁决、版本回放与自动复验（活动补贴规则用于演示）。
 
@@ -9,7 +9,18 @@
 | **飞书群 / 私聊** | 一线执行、项目负责人（高频日常零切换） | `@机器人` 零门槛帮助卡、多项目按钮澄清、红框冲突提醒、💬 群内纠错、对话结论自然语言沉淀、负责人私聊卡片一键审批与自动复验 |
 | **Web 工作台** | 运营治理、项目负责人、评测验收（精细治理） | 首页核心护栏一键体验、回答轨迹与 4 宫格执行摘要、项目规则健康巡检与分层查阅、三步式审核发布、生效前后三时点对照、`RB*` 一键回退、评测看板与实时对照 |
 
-## 技术栈
+产品定位与分工
+端	适用人群与场景	核心能力
+飞书群 / 私聊	一线执行、项目负责人（高频日常零切换）	@机器人 零门槛帮助卡、多项目按钮澄清、红框冲突提醒、💬 群内纠错、对话结论自然语言沉淀、负责人私聊卡片一键审批与自动复验
+Web 工作台	运营治理、项目负责人、评测验收（精细治理）	首页核心护栏一键体验、回答轨迹与 4 宫格执行摘要、项目规则健康巡检与分层查阅、三步式审核发布、生效前后三时点对照、RB* 一键回退、评测看板与实时对照
+技术栈
+部分	技术
+Web 工作台	React、TypeScript、Vite、Tailwind CSS
+后端与命令行	Python 3.12、FastAPI、Uvicorn
+存储与检索	SQLite、FTS5 / BM25、本地 BGE 向量检索（RRF 融合）
+模型接入	DeepSeek，通过 OpenAI Python SDK 调用
+飞书集成	飞书开放平台、lark-oapi、长连接事件订阅与卡片回传交互
+为什么做这个项目
 
 | 部分 | 技术 |
 | --- | --- |
@@ -19,7 +30,7 @@
 | 模型接入 | DeepSeek，通过 OpenAI Python SDK 调用 |
 | 飞书集成 | 飞书开放平台、`lark-oapi`、长连接事件订阅与卡片回传交互 |
 
-## 为什么做这个项目
+多项目团队里，同一个问题还可能因项目、专阅权限和提问身份而有不同答案。Agent Harness 把权限、项目范围和业务时点带进每一次检索与校验：无权项目在检索前拦截，条件缺失先澄清再答，遇到同级规则冲突暂停定案并自动建单交由负责人拍板。
 
 报销单要交了，手里的 SOP 写着物料每场最多报 **300 元**，飞书里刚收到的材料又写着 **360 元**。你得知道新材料有没有核准、这场活动发生在哪个生效时点、是否被群聊里的假通知误导，以及财务问起来时该给哪一段原文。
 
@@ -61,40 +72,35 @@
 
 从仓库根目录启动后端：
 
-```powershell
+powershell
 python -m pip install -r requirements-web.txt
 python -m uvicorn agent_harness.web_api:app --host 127.0.0.1 --port 8000
-```
 
 另开一个终端启动前端开发服务器（如先在 `frontend/` 执行过 `npm run build`，后端会直接托管构建产物，无需另开 Vite）：
 
-```powershell
+powershell
 cd frontend
 npm ci
 npm run dev
-```
 
 打开 [本地工作台](http://127.0.0.1:5173)，首次访问 API 时空库会自动导入初始快照 `R0`。默认数据库是仓库根目录的 `local.sqlite3`，可用 `AGENT_HARNESS_DB` 指定独立演示库。
 
-### 用 CLI 跑一次离线问答
+用 CLI 跑一次离线问答
 
 以下命令在 PowerShell 中运行，会新建一份临时数据库。离线模板无需模型密钥或向量权重。
 
-```powershell
+powershell
 $demoDb = 'agent-harness-demo-' + [guid]::NewGuid() + '.sqlite3'
 $env:AGENT_HARNESS_DB = Join-Path ([IO.Path]::GetTempPath()) $demoDb
-
 python -m agent_harness ingest
-
 python -m agent_harness ask `
   --mode template `
   --actor dual `
   --workspace qinghe `
   --as-of "2026-11-22T10:00:00+08:00" `
   "青禾普通场次的现场物料采购按现行规则每场上限多少？"
-```
 
-这条命令会返回 `amount: 300`、引用 `Q01#kit` 和本轮 `run_id`。用 `--release R0` 可以固定知识快照，用 `--continue-from RUN_ID` 可以续接同一身份的上一轮问答。运行 `python -m agent_harness --help` 可查看完整命令列表。
+这条命令会返回 amount: 300、引用 Q01#kit 和本轮 run_id。用 --release R0 可以固定知识快照，用 --continue-from RUN_ID 可以续接同一身份的上一轮问答。运行 python -m agent_harness --help 可查看完整命令列表。
 
 ### 接入其他项目的规则
 
@@ -106,13 +112,13 @@ python -m agent_harness ask `
 
 使用自动路由或混合检索时，安装检索依赖：
 
-```powershell
+powershell
 python -m pip install -r requirements-hybrid.txt
-```
 
 CLI 默认使用 `auto`，在终端（或根目录 `.env`）设置 `DEEPSEEK_API_KEY` 即可使用；Web 工作台也可以在右上角「设置 → 模型与演示」填入会话密钥。BGE 权重在首次使用时自动下载，向量在本地计算。
 
-## 飞书接入（可选）
+飞书接入（可选）
+快速联调启动（支持 .env 自动加载与热重载）
 
 ### 快速联调启动（支持 `.env` 自动加载与热重载）
 
@@ -203,7 +209,13 @@ python -m evaluation.run_hard_eval --output runs/hard-eval-check
 ```powershell
 python -m unittest discover -s tests -v
 python -m evaluation.verify_cli --output runs/architecture-cli-01
-```
+仓库导航
+目录	内容
+agent_harness/	问答、检索与规则裁决、审核发布、回退与巡检、飞书集成和 CLI
+frontend/	React + TypeScript 工作台（问答、项目规则、审核发布、评测看板）
+tests/、evaluation/	单元测试、五档高难评测、闭环回归和对照评测脚本
+补贴审批仿真包/	虚构业务文档、知识快照、题目与评分材料
+runs/	封存盲测、五档阶梯评测、同义消融等报告与原始 Trace
 
 ## 仓库导航
 
