@@ -12,7 +12,8 @@ from time import time
 
 from .feishu import FeishuError, escape_lark_md, workbench_url
 from .feishu_rules import _owner_open_ids
-from .harness import Harness, Trace, TZ, UNITS, instant, timestamp, tokens
+from .harness import Harness, Trace, TZ, instant, timestamp, tokens
+from .subsidy_demo import UNITS
 from .model_client import ChatModel
 from .review import _import_claims, approve, publish
 
@@ -375,7 +376,7 @@ def process_feedback(h):
             "suggested_rule": body,
             "suggested_family": row["family"],
             "suggested_amount": amount,
-            "suggested_unit": UNITS.get(row["family"]),
+            "suggested_unit": UNITS.get(row["family"]) if h.subsidy_demo and amount is not None else None,
         }
         with h.db:
             actor = group_actor()
@@ -418,7 +419,8 @@ def decide(h, actor, candidate, revision, decision):
         )["result"]
     claim = json.loads(row["extraction"])
     family = claim["suggested_family"]
-    amount = claim["suggested_amount"] if family in UNITS else None
+    unit = claim.get("suggested_unit") if h.subsidy_demo else None
+    amount = claim["suggested_amount"] if unit else None
     now = instant(datetime.now(TZ).isoformat())
     approved = approve(
         h,
@@ -430,7 +432,7 @@ def decide(h, actor, candidate, revision, decision):
         rule_text=claim["suggested_rule"],
         replaces=row["ref"],
         amount=amount,
-        unit=UNITS.get(family),
+        unit=unit if amount is not None else None,
     )
     return publish(
         h,

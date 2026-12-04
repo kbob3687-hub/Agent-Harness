@@ -255,6 +255,7 @@ export interface RawCandidate {
     verification?: { status: string; text: string };
     suggested_rule?: string;
     suggested_family?: string;
+    suggested_value?: string;
     target_ref?: string;
     suggested_amount?: number | null;
     suggested_unit?: string;
@@ -263,6 +264,7 @@ export interface RawCandidate {
   state: 'pending' | 'approved' | 'published' | 'rejected';
   revision: number;
   approval: {
+    rule_value?: string | null;
     project?: string;
     family?: string;
     effective_from?: string;

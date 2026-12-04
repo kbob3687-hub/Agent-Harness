@@ -176,6 +176,7 @@ export const api = {
     family: string;
     effective_from: string;
     rule_text?: string;
+    rule_value?: string;
     project?: string;
     replaces?: string;
     operation?: "parallel" | "replace" | "withdraw";

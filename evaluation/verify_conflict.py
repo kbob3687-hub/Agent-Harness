@@ -18,6 +18,7 @@ def verify(output):
         shutil.copytree(PACK / "corpus", pack / "corpus")
         (pack / "config").mkdir()
         manifest = json.loads((PACK / "config/manifest.json").read_text("utf-8"))
+        manifest["demo_adapter"] = "subsidy"
         manifest["releases"]["R0"]["documents"].append("C99")
         manifest["documents"].append(
             dict(

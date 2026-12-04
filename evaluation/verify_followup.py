@@ -91,8 +91,8 @@ def verify(output, model=None):
         and relative["as_of"].startswith("2026-11-25"),
         "多个日期触发澄清": ambiguous["status"] == "clarify"
         and "日期" in ambiguous["answer"],
-        "新业务不沿用原事项": unrelated["status"] == "clarify"
-        and not unrelated["citations"],
+        "新业务重新检索场地押金依据": unrelated["status"] == "answer"
+        and unrelated["citations"] == ["Q01#venue"] and "运营主管" in unrelated["answer"],
         "显式旧快照使用旧资料": cited(old_release, 300, "Q01#kit")
         and old_release["release"] == "R0",
         "他人运行编号不可续答": foreign["status"] == "clarify"

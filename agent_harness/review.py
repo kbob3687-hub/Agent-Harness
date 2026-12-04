@@ -8,9 +8,7 @@ import re
 from .evidence import validated_conditions
 from .source_authority import SIGNED_SOURCES
 from .raw_ingest import MAX_FILE_BYTES, PENDING
-
-
-FAMILY = re.compile(r"[a-z]+")
+from .rule_text import FAMILY
 
 
 def _is_owner(h, actor, project):
@@ -151,6 +149,7 @@ def approve(
     operation=None,
     conditions=None,
     source_type="sop",
+    rule_value=None,
 ):
     from .harness import instant
 
@@ -164,8 +163,8 @@ def approve(
         "SELECT 1 FROM feishu_review_sources WHERE candidate=?", (candidate,)
     ).fetchone():
         raise ValueError("飞书候选只能发布到原文档绑定的项目")
-    if not FAMILY.fullmatch(family):
-        raise ValueError("事项编码仅使用小写英文字母")
+    if not isinstance(family, str) or not FAMILY.fullmatch(family) or family != family.strip():
+        raise ValueError("事项名称须为 1 至 80 个文字、数字、空格、点、连字符或下划线")
     # Review supplies a full zoned timestamp even when extraction only found a date.
     at = instant(effective_from)
     original = json.loads(row["extraction"])
@@ -179,6 +178,7 @@ def approve(
         raise ValueError("替代或撤回仅适用于正式条款")
     if operation == "withdraw":
         body, amount, unit, conditions = "", None, None, {}
+        rule_value = None
     else:
         if source_type in SIGNED_SOURCES and not rule_text and original.get("signal") != "signed_candidate":
             raise ValueError("提议与未分类材料须由 Owner 提供正式条款正文")
@@ -187,6 +187,9 @@ def approve(
             raise ValueError("请填写已确认的规则正文，保留原提议在溯源记录中")
         if (amount is None) != (unit is None):
             raise ValueError("金额与单位须同时填写")
+        if rule_value is not None and (not isinstance(rule_value, str) or not rule_value.strip()
+                                      or rule_value not in body):
+            raise ValueError("事项取值须逐字出现在核准正文中")
         if amount is not None and (amount < 0 or not re.search(rf"(?<!\d){amount}\s*元", body)):
             raise ValueError("核准金额须在正式条款正文中出现")
     conditions = conditions if conditions is not None else {}
@@ -203,6 +206,7 @@ def approve(
         operation=operation,
         conditions=conditions,
         source_type=source_type,
+        rule_value=rule_value,
     )
     revision = row["revision"] + 1
     h.db.execute(
@@ -279,7 +283,9 @@ def publish(h, trace, actor, candidate, revision):
             (ref, doc, family, approved["body"], approved["amount"], at, predecessor),
         ).lastrowid
         h.db.execute("INSERT INTO search(rowid,tokens) VALUES(?,?)",
-                     (chunk, " ".join(tokens(row["source"] + approved["body"]))))
+                     (chunk, " ".join(tokens(family + " " + row["source"] + " " + approved["body"]))))
+        if approved.get("rule_value") is not None:
+            h.db.execute("INSERT INTO clause_values VALUES(?,?)", (ref, approved["rule_value"]))
         h.db.execute("INSERT INTO rule_windows VALUES(?,?,?,?)", (ref, at, None, predecessor))
         if conditions := approved.get("conditions"):
             h.db.execute("INSERT INTO clause_conditions VALUES(?,?)",
@@ -382,6 +388,8 @@ def rollback(h, trace, actor, candidate, effective_from=None):
             (chunk, " ".join(tokens(row["source"] + old["body"]))),
         )
         h.db.execute("INSERT INTO rule_windows VALUES(?,?,?,?)", (restored_ref, at, None, published_ref))
+        h.db.execute("INSERT INTO clause_values SELECT ?,value FROM clause_values WHERE ref=?",
+                     (restored_ref, predecessor))
         conditions = json.loads(old["conditions"])
         if conditions:
             h.db.execute(

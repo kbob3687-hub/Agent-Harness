@@ -804,7 +804,7 @@ class FeishuFlowTests(unittest.TestCase):
         ).fetchone()["ref"]
         model = Mock()
         model.generate.return_value = (
-            dict(status="answer", topic_ref=ref, answer="松果没有额外高温补贴。",
+            dict(status="answer", topic_ref=ref, answer="松果有额外高温补贴。",
                  citations=[ref], quotes=[dict(ref=ref, quote=body)]),
             None,
         )
@@ -813,7 +813,7 @@ class FeishuFlowTests(unittest.TestCase):
             "FEISHU_GROUP_PROJECTS": "qinghe,songguo", "FEISHU_GROUP_SHARED_DOCS": "Q01,docx:songguo_doc",
         }):
             reply = group_answer(self.harness, "松果周末户外场35度高温能报80元补贴吗")
-        self.assertEqual(reply["answer"], "松果没有额外高温补贴。")
+        self.assertEqual(reply["answer"], body)
         self.assertEqual([c["url"] for c in reply["citations"]], [url])
         self.assertEqual(reply["tool_rounds"], 0)
         model.generate.assert_called_once()

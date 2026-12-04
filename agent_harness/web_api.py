@@ -341,6 +341,7 @@ class ApproveCandidateRequest(BaseModel):
     family: str
     effective_from: str
     rule_text: str | None = None
+    rule_value: str | None = None
     project: str | None = None
     replaces: str | None = None
     amount: int | None = None
@@ -1066,6 +1067,7 @@ def post_review_approve(req: ApproveCandidateRequest):
                 family=req.family,
                 effective_from=req.effective_from,
                 rule_text=req.rule_text or None,
+                rule_value=req.rule_value,
                 project=req.project or None,
                 replaces=req.replaces or None,
                 amount=req.amount,

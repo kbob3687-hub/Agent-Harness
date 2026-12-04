@@ -11,6 +11,7 @@ from urllib.parse import urlencode, urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 
 from .harness import TZ, encode, instant, tokens
+from .rule_text import assignment
 
 
 EDIT = "drive.file.edit_v1"
@@ -381,7 +382,10 @@ def classify_baseline(h, actor, document, revision, source_type, effective_from)
             for block in blocks:
                 suffix = block["ref"].split("#", 1)[1]
                 ref = f"{indexed_doc}#{suffix}"
-                family = "feishurule" + suffix if block["family"] == "feishubaseline" else block["family"]
+                family = block["family"]
+                if family == "feishubaseline":
+                    pair = assignment(block["body"])
+                    family = pair[0] if pair else "feishurule" + suffix
                 chunk = h.db.execute("INSERT INTO chunks(ref,doc,family,body,amount,starts) VALUES(?,?,?,?,?,?)",
                                      (ref, indexed_doc, family, block["body"], block["amount"], effective)).lastrowid
                 h.db.execute("INSERT INTO search(rowid,tokens) SELECT ?,tokens FROM search WHERE rowid=?",

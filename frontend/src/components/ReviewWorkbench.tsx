@@ -144,6 +144,7 @@ function ReviewForm({ candidate, actor, canApprove, onDone }: {
   const a = candidate.approval
   const suggestedFamily = a?.family ?? candidate.extraction.suggested_family ?? ''
   const [family, setFamily] = useState(suggestedFamily)
+  const [ruleValue, setRuleValue] = useState(a ? (a.rule_value ?? '') : (candidate.extraction.suggested_value ?? ''))
   const [customFamily, setCustomFamily] = useState(Boolean(suggestedFamily && !Object.hasOwn(families, suggestedFamily)))
   const [time, setTime] = useState(clockInput(a?.effective_from ?? (
     candidate.extraction.signal === 'signed_candidate' ? candidate.extraction.effective_candidate : null
@@ -205,6 +206,7 @@ function ReviewForm({ candidate, actor, canApprove, onDone }: {
         amount: amount ? Number(amount) : null,
         unit: unit || undefined,
         rule_text: body.trim(),
+        rule_value: operation !== 'withdraw' && ruleValue.trim() ? ruleValue.trim() : undefined,
         replaces: operation === 'parallel' ? undefined : replacement,
         operation,
         source_type: operation === 'parallel' ? sourceType : 'sop',
@@ -252,12 +254,12 @@ function ReviewForm({ candidate, actor, canApprove, onDone }: {
 
         {customFamily && (
           <label>
-            自定义事项编码
+            自定义事项名称
             <input
               value={family}
-              pattern="[a-z]+"
+              maxLength={80}
               required
-              placeholder="使用小写英文字母"
+              placeholder="例如 人群定向"
               onChange={(e) => { setFamily(e.target.value); setReplacement(''); setOptions([]) }}
             />
           </label>
@@ -327,6 +329,10 @@ function ReviewForm({ candidate, actor, canApprove, onDone }: {
                 required={sourceType === 'sop' || sourceType === 'policy' || operation === 'replace'}
                 onChange={(e) => setBody(e.target.value)}
               />
+            </label>
+            <label>
+              事项取值（可选，须逐字来自正文）
+              <input value={ruleValue} onChange={(e) => setRuleValue(e.target.value)} />
             </label>
             <details className="settings-details" open={condRows.length > 0}>
               <summary>高级：适用条件（可选{condRows.length > 0 ? `，已填 ${condRows.length} 项` : ''}）</summary>

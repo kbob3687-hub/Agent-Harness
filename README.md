@@ -96,6 +96,12 @@ python -m agent_harness ask `
 
 这条命令会返回 `amount: 300`、引用 `Q01#kit` 和本轮 `run_id`。用 `--release R0` 可以固定知识快照，用 `--continue-from RUN_ID` 可以续接同一身份的上一轮问答。运行 `python -m agent_harness --help` 可查看完整命令列表。
 
+### 接入其他项目的规则
+
+换用业务资料时，将 `AGENT_HARNESS_PACK` 指向包含 `config/manifest.json` 的资料目录，并用 `AGENT_HARNESS_DB` 指定该资料包的数据库。清单声明项目、读者、来源类型和记录日期。正文可使用普通 Markdown 标题或纯文本段落，导入时会生成引用编号。正式文件可在清单用 `effective_from` 指定生效日期或带时区的时间，用 `replaces` 指定同一项目、同一事项的旧文档 ID 或条款引用。
+
+离线 `template` 支持查询当前规则及比较项目口径。会议纪要和群聊可通过 `ingest-raw` 生成带逐字摘录的候选，再由负责人确认事项、正文、生效时间及替代目标。审核页的“事项取值”和 CLI 的 `review-approve --rule-value` 接受正文中的文本，例如“仅限首次下单用户”。同一事项在相同条件下出现不同取值时，可以追溯到双方原文和确认工单。
+
 ### 启用模型问答与混合检索
 
 使用自动路由或混合检索时，安装检索依赖：

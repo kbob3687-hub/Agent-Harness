@@ -46,6 +46,7 @@ def main():
     review_approve.add_argument("--conditions", type=json.loads, help="规范适用条件的 JSON 对象")
     review_approve.add_argument("--source-type", choices=("sop", "policy", "minutes", "chat", "case"), default="sop")
     review_approve.add_argument("--amount", type=int)
+    review_approve.add_argument("--rule-value", help="核准正文中同一事项的可比较取值")
     review_approve.add_argument("--unit")
     review_publish = sub.add_parser("review-publish", help="Owner 发布指定审核版本")
     review_publish.add_argument("--actor", required=True)

@@ -7,8 +7,11 @@ import re
 
 from .followup import recognize
 from . import tool_agent
+from .rule_text import different_values
+from .raw_ingest import EXPLICIT_DATE, _date
 from .evidence import (
-    applicable_ref, claims_for, competing_requirements, render_claims, reported_conflict, verify_assessment,
+    applicable_ref, claims_for, competing_requirements, mentioned, opposite_modalities,
+    render_claims, reported_conflict, verify_assessment,
 )
 from .review import sources_for
 from .source_authority import SIGNED_SOURCES as SIGNED, source_authority
@@ -26,6 +29,26 @@ EVIDENCE_CUE = re.compile(
     r"查(?:阅|看)?\s*[^，。；！？\n]{1,35}(?:表|手册|签发单|纪要|通知)|"
     r"以[^，。；！？\n]{1,35}(?:表|手册|签发单|纪要|通知|#[a-z]+)\s*为准"
 )
+
+
+def effective_instant(value, instant):
+    if not isinstance(value, str):
+        raise ValueError("请提供有效的生效日期或带时区的时间")
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        value += "T00:00:00+08:00"
+    return instant(value)
+
+
+def _stated_start(body):
+    for match in EXPLICIT_DATE.finditer(body):
+        follows = re.match(r"\s*(?:起|开始执行|生效|启用|施行)", body[match.end():])
+        labeled = re.search(r"生效(?:时间|日期)?\s*[:：]\s*$", body[:match.start()])
+        if follows or labeled:
+            parsed = _date(match[0])
+            if parsed is None:
+                raise ValueError(f"无法解析生效日期 {match[0]}")
+            return parsed
+    return None
 
 
 def index_windows(db, tz, instant):
@@ -56,6 +79,10 @@ def index_windows(db, tz, instant):
                     ends = boundary(end_groups, year + 1)
                 if ends <= starts:
                     raise ValueError(f"{row['ref']} 生效区间无效")
+            elif row["starts"]:
+                starts = max(recorded, row["starts"])
+            elif dated := _stated_start(row["body"]):
+                starts = max(recorded, effective_instant(dated, instant))
             elif start := START.search(row["body"]):
                 starts = max(recorded, boundary(start.groups()))
             if row["starts"]:
@@ -91,9 +118,9 @@ def _pool(harness, actor, snap, project, at, group_refs=None):
         """WITH eligible AS (
            SELECT c.*,d.visibility,d.space,d.source_type,d.recorded_on,d.digest,
                   w.starts AS valid_from,w.ends AS valid_until,w.replaces AS predecessor,
-                  coalesce(a.conditions, '{}') AS conditions
+                  coalesce(a.conditions, '{}') AS conditions, v.value AS rule_value
            FROM chunks c JOIN docs d ON c.doc=d.id JOIN rule_windows w ON c.ref=w.ref
-           LEFT JOIN clause_conditions a ON a.ref=c.ref"""
+           LEFT JOIN clause_conditions a ON a.ref=c.ref LEFT JOIN clause_values v ON v.ref=c.ref"""
         + scope
         + """ AND d.source_type!='archived' AND w.starts<=? AND (w.ends IS NULL OR ?<w.ends)
            AND NOT EXISTS (SELECT 1 FROM knowledge_retirements k WHERE k.ref=c.ref
@@ -210,7 +237,7 @@ def _grounded(output, candidates, *, allow_quoted_amounts=False):
         return False
     authoritative = [ref for ref in refs if candidates[ref]["source_type"] in SIGNED]
     topic = output.get("topic_ref")
-    if topic not in authoritative:
+    if topic not in authoritative or set(authoritative) != set(refs):
         return False
     amount, unit = output.get("amount"), output.get("unit")
     row = candidates[topic]
@@ -235,20 +262,20 @@ def _grounded(output, candidates, *, allow_quoted_amounts=False):
     )
 
 
-def _conflict_rows(project, topic, rows):
-    return [
-        row
-        for row in rows
-        if row["family"] == topic["family"]
-        and row["space"] == topic["space"] == project
-        and row["source_type"] == "sop"
-        and row["amount"] is not None
-    ]
+def _conflict_rows(topic, rows, question):
+    if topic["source_type"] not in SIGNED:
+        return []
+    peers = [row for row in rows if row["space"] == topic["space"]
+             and row["family"] == topic["family"] and row["source_type"] in SIGNED
+             and applicable_ref([topic, row], question) is None]
+    conflicts = [row for row in peers if different_values(topic, row)
+                 or opposite_modalities(topic["body"], row["body"])]
+    return sorted([topic, *conflicts], key=lambda row: row["ref"]) if conflicts else []
 
 
-def _conflict(harness, trace, answer, project, topic, rows, units, on_conflict=None):
-    same = _conflict_rows(project, topic, rows)
-    if len({row["amount"] for row in same}) < 2:
+def _conflict(harness, trace, answer, project, topic, rows, on_conflict=None):
+    same = _conflict_rows(topic, rows, trace.data["request"]["question"])
+    if not same:
         return None
     family = topic["family"]
     refs = [row["ref"] for row in same]
@@ -267,9 +294,8 @@ def _conflict(harness, trace, answer, project, topic, rows, units, on_conflict=N
         decision=decision,
         evidence_ids=refs,
     )
-    alternatives = "；".join(
-        f"{row['ref']} 为 {row['amount']} 元/{units[family]}" for row in same
-    )
+    alternatives = "；".join(row["ref"] + " " + row["body"] for row in same)
+    trace.data["continuation"].update(family=family, conflict_refs=refs)
     if on_conflict:
         on_conflict("rule_conflict")
     return answer(
@@ -316,11 +342,23 @@ def _verified_limit(output, topic, units):
 
 
 def _matches_unit(output, topic, units):
-    return (
-        output.get("amount") is None
-        or topic["family"] not in units
-        or output.get("unit") == units[topic["family"]]
-    )
+    if output.get("amount") is None:
+        return True
+    if topic["family"] in units:
+        return output.get("unit") == units[topic["family"]]
+    unit = output.get("unit")
+    if not isinstance(unit, str) or not unit.strip():
+        return False
+    per_unit = "".join("每" + part for part in unit.split("/"))
+    return unit in topic["body"] or per_unit in topic["body"]
+
+
+def _render_signed(output, candidates, units):
+    lines = [candidates[ref]["body"] for ref in dict.fromkeys(output["citations"])]
+    topic = candidates[output["topic_ref"]]
+    if topic["amount"] is not None and units.get(topic["family"]) and output.get("amount") == topic["amount"]:
+        lines.insert(0, f"上限为 {topic['amount']} 元/{units[topic['family']]}。")
+    return "\n".join(lines)
 
 
 def ask(
@@ -336,7 +374,8 @@ def ask(
     if prior:
         # Only a previous user query is reused, never previous retrieved text or answers.
         terms = tuple(set(re.findall(r"[\u4e00-\u9fff]{2,}", prior.get("query", ""))))
-        followup = recognize(question, names, prior.get("family"), at, terms, subsidy_demo=not structured)
+        followup = recognize(question, names, prior.get("family"), at, terms,
+                             subsidy_demo=harness.subsidy_demo and not structured)
     previous_project = (
         prior["project"]
         if prior and (followup or prior.get("conflict_refs")) and workspace in (None, prior["workspace"])
@@ -456,6 +495,11 @@ def ask(
         supplemental_rows = [r for r in rows if r["space"] == "team" or
                              r["source_type"] in ("minutes", "chat", "case", "feishu_baseline")]
     active = {row["ref"]: row for row in rows}
+    if mode == "template":
+        from .offline import extract_answer
+
+        trace.data["continuation"] = {"query": query, "family": None}
+        return extract_answer(harness, trace, answer, per_project_pools, query, at, group_refs)
     same_scope = prior and (prior["project"] == project if not comparison_mode else prior.get("projects") == projects)
     pending_refs = set(prior.get("conflict_refs", ())) if same_scope else set()
     if pending_refs and not followup:
@@ -516,7 +560,7 @@ def ask(
         return answer("need_evidence", "当前项目在该时点缺少可用依据。")
     if (
         not comparison_mode and not structured and group_refs is None
-        and mode != "auto"
+        and harness.subsidy_demo and mode != "auto"
         and "电子回执" in question
         and (mode == "tool_agent" or any(row["family"] == "receipt" for row in found))
     ):
@@ -582,6 +626,10 @@ def ask(
         if output:
             ref = output.get("topic_ref")
             topic = candidates.get(ref) if isinstance(ref, str) else None
+            if output["status"] == "answer" and comparison_mode and not set(projects).issubset(
+                {candidates[r]["space"] for r in output["citations"] if r in candidates}
+            ):
+                return None
             pending_refs.update(reported_conflict(output, candidates))
             applicable = None
             if pending_refs:
@@ -669,19 +717,14 @@ def ask(
                     method="model_evidence_selection",
                 )
                 trace.data["continuation"]["family"] = topic["family"]
-                conflict_project = topic["space"] if (comparison_mode and topic["space"] in projects) else project
-                conflict = None if structured else _conflict(
-                    harness,
-                    trace,
-                    answer,
-                    conflict_project,
-                    topic,
-                    rows,
-                    units,
-                    on_conflict=stop,
-                )
-                if conflict:
-                    return conflict
+                if not structured:
+                    for cited in dict.fromkeys([ref, *output["citations"]]):
+                        row = candidates.get(cited)
+                        if row is not None:
+                            owner_space = project or (row["space"] if row["space"] in projects else projects[0])
+                            conflict = _conflict(harness, trace, answer, owner_space, row, rows, on_conflict=stop)
+                            if conflict:
+                                return conflict
             if (
                 (topic or ((structured or group_refs is not None) and output["status"] != "answer" and ref is None))
                 and (topic is None or _matches_unit(output, topic, units))
@@ -690,10 +733,13 @@ def ask(
                 status, refs = output["status"], output["citations"]
                 fields = {"family": topic["family"] if topic else None, "model_status": "accepted"}
                 if status == "answer":
+                    if any(not mentioned(v, query) for r in refs
+                           for v in json.loads(candidates[r]["conditions"]).values()):
+                        return None
                     fields.update(
                         amount=output.get("amount"),
                         unit=output.get("unit"),
-                        decisive_citations=[ref],
+                        decisive_citations=list(refs),
                     )
                 if status == "need_evidence" and topic and proposed == ref:
                     ticket_space = project or (
@@ -727,14 +773,17 @@ def ask(
                 stop(f"validated_{status}")
                 return answer(
                     status,
-                    ("当前证据不足，暂时无法确认。" if structured and status == "need_evidence"
+                    (_render_signed(output, candidates, units)
+                     if status == "answer" else "当前证据不足，暂时无法确认。" if status == "need_evidence"
                      else output["answer"]),
                     refs,
                     renderer="validated_grounded_model",
                     **fields,
                 )
             problem = "scope_or_quote_validation_failed"
-            if not structured and group_refs is None and topic and _verified_limit(output, topic, units):
+            if (not structured and group_refs is None and topic and not comparison_mode
+                    and all(mentioned(v, query) for v in json.loads(topic["conditions"]).values())
+                    and _verified_limit(output, topic, units)):
                 trace.log(
                     "model_validation", decision="source_only_fallback", reason=problem
                 )
@@ -756,9 +805,9 @@ def ask(
     receipt_exception = False
     if mode == "auto":
         # The workbench keeps its dedicated receipt escalation and owner workflow.
-        from .harness import RECEIPT_EXCEPTION
+        from .subsidy_demo import RECEIPT_EXCEPTION
 
-        receipt_exception = not structured and group_refs is None and "电子回执" in question and bool(
+        receipt_exception = harness.subsidy_demo and not structured and group_refs is None and "电子回执" in question and bool(
             RECEIPT_EXCEPTION.search(question)
         )
         fast_rows = candidates
@@ -781,14 +830,11 @@ def ask(
         topic = fast_rows.get(ref) if isinstance(ref, str) else None
         if first:
             pending_refs.update(reported_conflict(first, fast_rows))
-        conflict_project = (
-            topic["space"] if (topic and comparison_mode and topic["space"] in projects) else project
-        )
         if missing_compare_project:
             reason = "comparison_missing_project"
         elif (
             not structured and topic
-            and len({row["amount"] for row in _conflict_rows(conflict_project, topic, rows)}) > 1
+            and _conflict_rows(topic, rows, question)
         ):
             pending_conflict = topic
             reason = "rule_conflict"
@@ -843,13 +889,9 @@ def ask(
                     read_refs=sorted(read),
                 )
             trace.data["continuation"]["family"] = pending_conflict["family"]
-            conflict_project = (
-                pending_conflict["space"]
-                if (comparison_mode and pending_conflict["space"] in projects)
-                else project
-            )
+            conflict_project = project or (pending_conflict["space"] if pending_conflict["space"] in projects else projects[0])
             return _conflict(
-                harness, trace, answer, conflict_project, pending_conflict, rows, units
+                harness, trace, answer, conflict_project, pending_conflict, rows
             )
         if receipt_exception:
             if tools_used is not None:

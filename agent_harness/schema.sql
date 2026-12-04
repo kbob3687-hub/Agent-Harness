@@ -22,6 +22,9 @@ CREATE TABLE IF NOT EXISTS rule_windows(
 CREATE TABLE IF NOT EXISTS clause_conditions(
   ref TEXT PRIMARY KEY REFERENCES chunks(ref), conditions TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS clause_values(
+  ref TEXT PRIMARY KEY REFERENCES chunks(ref), value TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS knowledge_retirements(
   ref TEXT NOT NULL REFERENCES chunks(ref), release_seq INTEGER NOT NULL REFERENCES releases,
   effective_from TEXT NOT NULL, reason TEXT NOT NULL, successor TEXT REFERENCES chunks(ref),

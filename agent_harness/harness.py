@@ -14,8 +14,14 @@ from uuid import uuid4
 
 from .followup import recognize
 from . import hybrid
+from .rule_text import document_sections
+from .subsidy_demo import (
+    AMOUNT, LABELS, MENTIONED_AMOUNT, PROPOSAL_LANGUAGE, RECEIPT_EXCEPTION, RECEIPT_EXPENSE,
+    RECEIPT_OTHER_EXPENSE, RECEIPT_ROUTINE, REPLACES, SPECIAL_SCOPES, START, TOPICS, UNITS,
+    handles as handles_subsidy,
+)
 from .evidence import validated_conditions
-from .source_authority import source_authority
+from .source_authority import SIGNED_SOURCES, source_authority
 
 PACKAGE = Path(__file__).resolve().parent
 ROOT = PACKAGE.parent
@@ -23,34 +29,6 @@ PACK = ROOT / "补贴审批仿真包"
 SCHEMA = PACKAGE / "schema.sql"
 TZ = timezone(timedelta(hours=8))
 ENGINE = "extractive-v1"
-TOPICS = {
-    "meal": ("午餐", "午饭"),
-    "ride": ("夜间返程", "打车", "打一辆车", "出租车", "拼车", "网约车"),
-    "kit": ("现场物料", "物料", "采购上限", "每场能报多少"),
-    "print": ("印刷", "取件"),
-}
-LABELS = {
-    "meal": "正式驻场员工午餐",
-    "ride": "收场后夜间返程",
-    "kit": "普通场次现场物料",
-    "print": "城区自提的普通印刷订单加急取件费",
-}
-UNITS = {"meal": "人/日", "ride": "车", "kit": "场", "print": "单"}
-SPECIAL_SCOPES = {
-    "meal": ("志愿者", "志愿者 临时协助 志工 午餐"),
-    "kit": ("加急", "加急 特批 临时采购 现场物料"),
-}
-RECEIPT_EXPENSE = re.compile(r"餐费|午餐|午饭|交通(?:费|报销)?|路费|车费")
-RECEIPT_OTHER_EXPENSE = re.compile(r"住宿|物料|印刷|寄送|预付")
-RECEIPT_EXCEPTION = re.compile(
-    r"遗失|丢了|丢失|找不到|没有|没(?:有)?收到|补开|补办|补交|代替|替代|截图|还能报|能否不|可以不"
-)
-RECEIPT_ROUTINE = re.compile(r"上传|附件|传到|纸本|纸质|受理编号|提交|留下")
-AMOUNT = re.compile(r"(?:最高|上限(?:改为)?|改为)\s*(\d+)\s*元")
-MENTIONED_AMOUNT = re.compile(r"(?<![\d.])(\d+)\s*元")
-PROPOSAL_LANGUAGE = re.compile(r"建议|提议|待议|拟议|讨论|听说|未签发|未获批准")
-START = re.compile(r"(?:自\s*)?(\d+)\s*月\s*(\d+)\s*日\s*(\d{1,2}):(\d{2})\s*起")
-REPLACES = re.compile(r"替代\s*([A-Z]\d+#[a-z]+)")
 COMPARE_INTENT = re.compile(
     r"对比|比较|区别|差异|分别|各自|哪个(?:更)?[高低多少快慢]|哪边|哪家|两[个家边]|都(?:是|按|怎么|要)"
 )
@@ -77,6 +55,10 @@ def build_hash():
                 "cli.py",
                 "hybrid.py",
                 "evidence.py",
+                "rule_text.py",
+                "subsidy_demo.py",
+                "offline.py",
+                "raw_ingest.py",
                 "embeddings.py",
                 "grounded_model.py",
                 "tool_agent.py",
@@ -158,7 +140,8 @@ class Trace:
 
 
 class Harness:
-    def __init__(self, db, pack=PACK, model=None, embedder=None):
+    def __init__(self, db, pack=None, model=None, embedder=None):
+        pack = Path(pack or os.environ.get("AGENT_HARNESS_PACK") or PACK)
         self.db, self.pack = db, pack
         self.model = model
         self.embedder = embedder
@@ -390,6 +373,7 @@ class Harness:
         self._load_documents(name, seq, ids, trace)
 
     def _load_documents(self, name, seq, ids, trace):
+        replacements = []
         for doc_id in ids:
             d = self.docs[doc_id]
             if d["release"] != name:
@@ -412,40 +396,55 @@ class Harness:
                 "INSERT INTO readers VALUES(?,?)",
                 [(doc_id, a) for a in d.get("allowed_users", [])],
             )
-            pieces = re.split(
-                r"^## ([A-Z]\d+#[a-z]+) ([^\n]+)\n",
-                raw.decode("utf-8-sig").replace("\r\n", "\n"),
-                flags=re.M,
-            )
-            if len(pieces) == 1:
-                raise ValueError(f"{doc_id} 缺少证据锚点")
             refs = []
-            for ref, title, body in zip(
-                pieces[1::3], pieces[2::3], pieces[3::3], strict=True
-            ):
-                prefix, family = ref.split("#")
-                if prefix != doc_id:
-                    raise ValueError(f"{ref} 归属错误")
-                body = body.strip()
+            for ref, family, title, body in document_sections(raw.decode("utf-8-sig"), d):
                 amount = starts = replaces = None
                 if self.subsidy_demo and family in TOPICS and d["source_type"] == "sop":
                     amount, starts, replaces = self._signed_amount(
                         ref, family, d["space"], d["recorded_on"], body
                     )
+                if d.get("effective_from"):
+                    starts = hybrid.effective_instant(d["effective_from"], instant)
+                if d.get("replaces"):
+                    if d["source_type"] not in SIGNED_SOURCES:
+                        raise ValueError(f"{doc_id} 的来源类型不能替代正式规则")
+                    replacements.append((ref, d["space"], family, d["replaces"]))
                 row = self.db.execute(
                     "INSERT INTO chunks(ref,doc,family,body,amount,starts,replaces) VALUES(?,?,?,?,?,?,?)",
                     (ref, doc_id, family, body, amount, starts, replaces),
                 )
                 self.db.execute(
                     "INSERT INTO search(rowid,tokens) VALUES(?,?)",
-                    (row.lastrowid, " ".join(tokens(title + body))),
+                    (row.lastrowid, " ".join(tokens(title + " " + body))),
                 )
                 if conditions := d.get("conditions", {}).get(ref):
                     self.db.execute("INSERT INTO clause_conditions VALUES(?,?)",
                                     (ref, validated_conditions(conditions, body)))
                 refs.append(ref)
+            if not refs:
+                raise ValueError(f"{doc_id} 缺少条款正文")
             trace.log("index_document", doc=doc_id, sha256=digest, anchors=refs)
+        for ref, space, family, target in replacements:
+            parents = self.db.execute(
+                """SELECT c.ref FROM chunks c JOIN docs d ON c.doc=d.id
+                   WHERE d.space=? AND c.family=? AND (c.ref=? OR c.doc=?) AND c.ref!=?
+                     AND d.source_type IN ('sop','policy')""", (space, family, target, target, ref)
+            ).fetchall()
+            if len(parents) != 1:
+                raise ValueError(f"{ref} 的替代目标不唯一或不适用")
+            self.db.execute("UPDATE chunks SET replaces=? WHERE ref=?", (parents[0]["ref"], ref))
         hybrid.index_windows(self.db, TZ, instant)
+        for ref, _, _, _ in replacements:
+            seen = {ref}
+            window = self.db.execute("SELECT starts,replaces FROM rule_windows WHERE ref=?", (ref,)).fetchone()
+            while parent := window["replaces"]:
+                if parent in seen:
+                    raise ValueError(f"{ref} 的替代链存在循环")
+                seen.add(parent)
+                previous = self.db.execute("SELECT starts,replaces FROM rule_windows WHERE ref=?", (parent,)).fetchone()
+                if previous is None or previous["starts"] > window["starts"]:
+                    raise ValueError(f"{ref} 的替代链缺少已生效的前序条款")
+                window = previous
 
     def ingest(self):
         tr = Trace("local_admin", "ingest", {"release": "R0"})
@@ -1079,12 +1078,19 @@ class Harness:
             return self._baseline(tr, actor, workspace, snap, context, mode, top_k=top_k)
         if mode in ("auto", "hybrid", "scoped_bm25", "tool_agent"):
             return hybrid.ask(
-                self, tr, snap, actor, workspace, question, at, mode, continue_from, UNITS, group_refs, top_k=top_k
+                self, tr, snap, actor, workspace, question, at, mode, continue_from,
+                UNITS if self.subsidy_demo else {}, group_refs, top_k=top_k
             )
 
         if mode != "template":
             raise ValueError("未知的问答模式")
-        return self._ask_subsidy_demo(tr, actor, workspace, question, snap, at, continue_from)
+        prior = self._prior_intent(actor, continue_from, mode) if continue_from else None
+        if (self.subsidy_demo and group_refs is None
+                and handles_subsidy(question, prior, [v["name"] for v in self.m["spaces"].values()], at)
+                and self._scope_projects(actor, workspace, question)[1] != "compare"):
+            return self._ask_subsidy_demo(tr, actor, workspace, question, snap, at, continue_from)
+        return hybrid.ask(self, tr, snap, actor, workspace, question, at, mode, continue_from,
+                          UNITS if self.subsidy_demo else {}, group_refs, top_k=top_k)
 
     def _ask_subsidy_demo(self, tr, actor, workspace, question, snap, at, continue_from):
         requested_at = at
@@ -1140,16 +1146,6 @@ class Harness:
             return answer("deny", "当前无访问权限。")
         if receipt and scope_status != "clarify":
             return self._answer_receipt(tr, answer, actor, project, snap["seq"], at, question)
-        if scope_status == "ok" and not resumed and len(topics) <= 1:
-            from .feishu_rules import match_published_rule, without_topic_aliases
-
-            generic_query = without_topic_aliases(question, topics[0] if topics else None)
-            matches = match_published_rule(self, actor, project, snap["seq"], at, generic_query)
-            if len(matches) == 1:
-                rule = matches[0]
-                return answer("answer", rule["body"], [rule["ref"]], family=rule["family"])
-            if matches:
-                return answer("clarify", "有多条相关规则，请补充具体事项。")
         if resumed:
             tr.log(
                 "resume_intent",

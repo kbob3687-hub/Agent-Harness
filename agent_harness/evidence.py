@@ -5,6 +5,7 @@ import json
 import re
 
 from .source_authority import SIGNED_SOURCES
+from .rule_text import different_values
 
 
 PURPOSES = {
@@ -79,8 +80,7 @@ def competing_requirements(claims, candidates, active, question):
                 continue
             if applicable_ref([selected, other], question) == selected["ref"]:
                 continue
-            amounts = selected["amount"], other["amount"]
-            if (None not in amounts and amounts[0] != amounts[1]) or _opposite_modalities(
+            if different_values(selected, other) or opposite_modalities(
                 claim["quote"], other["body"]
             ):
                 conflicts.update((selected["ref"], other["ref"]))
@@ -90,7 +90,7 @@ def competing_requirements(claims, candidates, active, question):
     return conflicts, alternatives
 
 
-def _opposite_modalities(quote, body):
+def opposite_modalities(quote, body):
     def rules(text):
         for sentence in SENTENCES.findall(text):
             normalized = re.sub(r"\s+", "", sentence).rstrip("。！？")
@@ -136,6 +136,8 @@ def reported_conflict(output, candidates):
     if len(set(refs)) < 2 or not all(
         ref in candidates and candidates[ref]["source_type"] in SIGNED_SOURCES for ref in refs
     ):
+        return set()
+    if len({candidates[ref]["space"] for ref in refs}) != 1:
         return set()
     return set(refs)
 

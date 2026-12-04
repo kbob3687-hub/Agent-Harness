@@ -10,7 +10,6 @@ from .source_authority import SIGNED_SOURCES, source_authority
 
 MAX_TOOLS = 3
 MAX_REQUESTS = 4
-REF = re.compile(r"[A-Z]\d+#[a-z]+")
 FEEDBACK_REQUEST = re.compile(
     r"请(?:帮我)?(?:登记|提交|创建)(?:一张|一个)?(?:补证|反馈|待办|工单)"
 )
@@ -324,10 +323,7 @@ def run(harness, trace, context, found, rows, search, lineage, finish, group_sea
                                 "valid_until": row["valid_until"],
                                 "conditions": row["conditions"],
                                 "replacement_chain": lineage(row),
-                                "related_refs": sorted(
-                                    (set(REF.findall(row["body"])) & by_ref.keys())
-                                    - {value}
-                                ),
+                                "related_refs": sorted(ref for ref in by_ref if ref != value and ref in row["body"]),
                             }
                             returned = {value}
                     elif name == "submit_feedback":
@@ -419,7 +415,7 @@ def run(harness, trace, context, found, rows, search, lineage, finish, group_sea
         correction = "请按 JSON 契约、仅用已阅读的证据完成回答。"
         unread = sorted({
             ref for ref in (output["citations"] if output else ())
-            if REF.fullmatch(ref) and ref not in read
+            if isinstance(ref, str) and ref in by_ref and ref not in read
         })
         if unread:
             trace.log("citation_retry", unread_refs=unread, read_refs=sorted(read))

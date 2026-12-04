@@ -9,8 +9,10 @@ import sqlite3
 from time import time
 
 from .feishu import FeishuError, _batch_events, change_target, escape_lark_md, stage_review, workbench_url
-from .harness import AMOUNT, Harness, TOPICS, TZ, Trace, UNITS, instant, timestamp, tokens
+from .harness import Harness, TZ, Trace, instant, timestamp, tokens
+from .subsidy_demo import AMOUNT, TOPICS, UNITS
 from .raw_ingest import PENDING
+from .rule_text import assignment
 from .review import approve, publish
 
 
@@ -33,7 +35,7 @@ def _text_key(text):
     return "".join((text or "").split()).strip("。；;")
 
 
-def _family(db, change):
+def _family(db, change, suggestion):
     prior = db.execute(
         "SELECT r.family " + _CHANGE_SOURCE
         + """ JOIN feishu_rule_reviews r ON c.id=r.change_id
@@ -54,6 +56,10 @@ def _family(db, change):
     ) if _text_key(row["body"]) in old_text}
     if len(families) == 1:
         return families.pop()
+    if suggestion:
+        return suggestion
+    if pair := assignment(change["after"] or ""):
+        return pair[0]
     digest = sha256(f'{change["document"]}:{change["block_id"]}'.encode()).hexdigest()
     return _GENERIC + digest[:20].translate(str.maketrans("0123456789", "ghijklmnop"))
 
@@ -73,28 +79,32 @@ def stage_changes(h):
         target = change_target(h, owner, row)
         if row["kind"] == "deleted" and target is None:
             continue
-        family = target["family"] if target else _family(h.db, row)
-        amounts = {int(amount) for amount in AMOUNT.findall(row["after"] or "")}
-        amount = next(iter(amounts)) if family in UNITS and len(amounts) == 1 else None
         with h.db:
             linked = h.db.execute(
-                """SELECT candidate FROM feishu_review_sources WHERE change_id=?
-                   GROUP BY candidate ORDER BY candidate""", (row["id"],),
+                """SELECT v.candidate,json_extract(a.extraction,'$.suggested_family') AS subject
+                   FROM feishu_review_sources v JOIN raw_candidates a ON a.id=v.candidate
+                   WHERE v.change_id=? ORDER BY v.candidate""", (row["id"],),
             ).fetchall()
             candidate = linked[0]["candidate"] if len(linked) == 1 else stage_review(
                 h, owner, row
             )["result"]["candidates"][0]
+            suggestion = linked[0]["subject"] if len(linked) == 1 else None
+            family = target["family"] if target else _family(h.db, row, suggestion)
+            unit = UNITS.get(family) if h.subsidy_demo else None
+            amounts = set(AMOUNT.findall(row["after"] or "")) if unit else set()
+            amount = int(amounts.pop()) if len(amounts) == 1 else None
             h.db.execute(
                 """INSERT OR IGNORE INTO feishu_rule_reviews(change_id,candidate,family,amount,unit)
                    VALUES(?,?,?,?,?)""",
-                (row["id"], candidate, family, amount, UNITS.get(family) if amount is not None else None),
+                (row["id"], candidate, family, amount, unit),
             )
 
 
 def _drafts(db, project, filter_sql="", args=()):
     return db.execute(
         """SELECT r.*,c.before,c.after,c.kind,c.batch,c.block_id,b.document,d.title,d.url,d.space,
-                  b.to_revision,a.revision,a.state,a.quote,json_extract(a.extraction,'$.target_ref') AS target_ref
+                  b.to_revision,a.revision,a.state,a.quote,json_extract(a.extraction,'$.target_ref') AS target_ref,
+                  json_extract(a.extraction,'$.suggested_value') AS rule_value
            """ + _CHANGE_SOURCE
         + """ JOIN feishu_rule_reviews r ON r.change_id=c.id
               JOIN raw_candidates a ON a.id=r.candidate
@@ -123,27 +133,6 @@ def _best_match(question, rows, field):
     if not ranked or ranked[0][0] == 0:
         return []
     return [row for score, row in ranked if score == ranked[0][0]]
-
-
-def match_published_rule(h, actor, project, snapshot_seq, at, question):
-    scope, parameters = h._readable(actor, snapshot_seq, project)
-    rows = h.db.execute(
-        """SELECT c.ref,c.family,c.body FROM chunks c JOIN docs d ON d.id=c.doc
-           JOIN rule_windows w ON w.ref=c.ref """ + scope
-        + """ AND d.space=? AND w.starts<=?
-              AND (c.family LIKE 'feishurule%' OR (
-                c.family NOT IN ('meal','ride','kit','print','receipt') AND EXISTS (
-                  SELECT 1 FROM feishu_rule_reviews r JOIN feishu_changes fc ON fc.id=r.change_id
-                  JOIN feishu_batches fb ON fb.id=fc.batch JOIN feishu_documents fd ON fd.id=fb.document
-                  WHERE r.family=c.family AND fd.space=d.space)))
-              AND (w.ends IS NULL OR w.ends>?) AND NOT EXISTS (
-                SELECT 1 FROM chunks n JOIN docs nd ON nd.id=n.doc
-                JOIN rule_windows nw ON nw.ref=n.ref WHERE nw.replaces=c.ref
-                  AND nd.release_seq<=? AND nw.starts<=? AND (nw.ends IS NULL OR nw.ends>?))""",
-        (*parameters, project, at, at, snapshot_seq, at, at),
-    ).fetchall()
-    name = h.m["spaces"][project]["name"]
-    return _best_match(question.replace(name, " "), rows, "body")
 
 
 def pending_rules(db, project, family, question, shared_documents):
@@ -207,7 +196,7 @@ def _can_publish(row):
     if row["kind"] == "deleted":
         return bool(row["target_ref"])
     return (row["quote"].strip() == row["after"].strip() and not PENDING.search(row["after"])
-            and (row["family"] not in UNITS or row["amount"] is not None))
+            and (row["unit"] is None or row["amount"] is not None))
 
 
 def approval_card(row, published=False, rejected=False):
@@ -236,6 +225,9 @@ def approval_card(row, published=False, rejected=False):
             "tag": "div",
             "text": {"tag": "lark_md", "content": f"📌 **{prefix}条款**：`{row['target_ref']}`"},
         })
+    if row["rule_value"]:
+        elements.append({"tag": "div", "text": {"tag": "plain_text",
+                         "content": f"事项：{row['family']}　取值：{row['rule_value']}"}})
 
     actions = []
     if not published and not rejected and row["state"] == "pending":
@@ -369,7 +361,7 @@ def approve_from_card(db, open_id, value):
             approved = approve(
                 h, Trace(actor, "review_approve", request), actor, candidate, row["family"],
                 instant(datetime.now(TZ).isoformat()), rule_text=row["after"],
-                amount=row["amount"], unit=row["unit"], replaces=row["target_ref"],
+                amount=row["amount"], unit=row["unit"], rule_value=row["rule_value"], replaces=row["target_ref"],
                 operation="withdraw" if row["kind"] == "deleted" else "replace" if row["target_ref"] else "parallel",
             )
             publish(h, Trace(actor, "review_publish", request), actor, candidate,
