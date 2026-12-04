@@ -102,8 +102,8 @@ class GeneralRuleTests(unittest.TestCase):
                                                           value="以发货的订单为准")]}, {}
 
         staging = self.root / "staging"
-        stage_sources([source], staging, {"a": "甲项目"}, Extractor())
-        artifact = next(staging.glob("*.json"))
+        report, = stage_sources([source], staging, {"a": "甲项目"}, Extractor())
+        artifact = staging / report["artifact"]
         candidate, = self.run_cmd("review_import", workspace="a", actor="reader", source=source,
                                   artifact=artifact)["candidates"]
         extracted = self.run_cmd("review_list", workspace="a", actor="owner")["candidates"][0]["extraction"]
