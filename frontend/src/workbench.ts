@@ -12,7 +12,7 @@ export const modeNames: Record<string, string> = {
 export const blindModes = ['bare', 'rag', 'scoped_bm25', 'hybrid'] as const
 
 export const errorMessage = (error: unknown) => error instanceof Error ? error.message : '操作失败'
-export const timestamp = (value?: string | null) => value ? value.replace('T', ' ') : '—'
+export const timestamp = (value?: string | null) => value ? value.replace('T', ' ') : '-'
 export const chinaTime = (value: string) => value ? (value.length === 16 ? value + ':00' : value) + '+08:00' : ''
 
 export function clockInput(value?: string | null) {

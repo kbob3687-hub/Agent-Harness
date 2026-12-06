@@ -105,15 +105,12 @@ export function RuleTimeline({
       <PageHeading
         title="项目规则"
         aside={
-          <div className="chip-row">
-            {release && ready?.snapshot && <span className="badge info">历史快照 {ready.snapshot}</span>}
-            <button type="button" className="button outline" onClick={() => onGoToGovernance('review')}>
-              去审核 / 更新规则 <ArrowRight size={14} />
-            </button>
-          </div>
+          <button type="button" className="button outline" onClick={() => onGoToGovernance('review')}>
+            前往审核发布 <ArrowRight size={15} />
+          </button>
         }
       >
-        查看「{spaceName}」当前正在生效的正式规则与历史演进，项目专属条款与团队通用底线一目了然。
+        查看「{spaceName}」当前正在生效的正式规则与历史演进，区分项目专属条款与团队通用底线。
       </PageHeading>
 
       {health && (
@@ -124,7 +121,7 @@ export function RuleTimeline({
             onClick={() => { setViewMode('active'); setLayer('all'); setFilter(''); setKeyword('') }}
           >
             <small>当前生效规则</small>
-            <strong>{health.active_rules} 条</strong>
+            <strong className="tabular">{health.active_rules} 条</strong>
             <span>项目专属 {health.project_rules} · 团队通用 {health.team_rules}</span>
             <span className="health-hint">筛选生效中 →</span>
           </button>
@@ -134,7 +131,7 @@ export function RuleTimeline({
             onClick={() => onGoToGovernance('review')}
           >
             <small>待审核与到期提醒</small>
-            <strong>{health.pending_candidates} 条待审</strong>
+            <strong className="tabular">{health.pending_candidates} 条待审</strong>
             <span>
               7 天内到期 {health.expiring_soon.length} 条
               {health.upcoming_rules > 0 && ` · 待生效 ${health.upcoming_rules}`}
@@ -147,7 +144,7 @@ export function RuleTimeline({
             onClick={() => onGoToGovernance('tickets')}
           >
             <small>待处理反馈与冲突</small>
-            <strong>{health.open_tickets.total} 件</strong>
+            <strong className="tabular">{health.open_tickets.total} 件</strong>
             <span>
               冲突 {health.open_tickets.conflict} · 补证 {health.open_tickets.supplement}
               {health.open_tickets.outdated > 0 && ` · 过时 ${health.open_tickets.outdated}`}
@@ -156,7 +153,7 @@ export function RuleTimeline({
           </button>
           <article className="health-card">
             <small>近期问答巡检</small>
-            <strong>{health.recent_runs.total} 次问答</strong>
+            <strong className="tabular">{health.recent_runs.total} 次问答</strong>
             <span>
               {health.recent_runs.total > 0
                 ? `需人工确认 ${escalationRate}% · 其余均按规则直接答复`
@@ -185,7 +182,7 @@ export function RuleTimeline({
           </div>
           <div className="chip-row">
             <label className="timeline-search">
-              <Search size={14} aria-hidden />
+              <Search size={15} aria-hidden />
               <input
                 aria-label="搜索规则"
                 placeholder="搜索标题、正文、金额或编号…"
@@ -205,9 +202,10 @@ export function RuleTimeline({
 
         <div className="panel-body form-stack">
           <div className="split">
-            <p className="context-date">
+            <p className="context-date tabular">
               <CalendarClock size={16} />
               当前项目：{spaceName} · 查询日期：{timestamp(asOf).slice(0, 16)}
+              {release && ready?.snapshot ? ` · 历史快照 ${ready.snapshot}` : ''}
             </p>
             {viewMode === 'active' && (
               <span className="muted">
@@ -257,7 +255,7 @@ export function RuleTimeline({
               })
               return (
                 <section className="timeline-family" key={id}>
-                  <h2><GitBranch size={16} />{families[id] ?? id}</h2>
+                  <h2><GitBranch size={17} />{families[id] ?? id}</h2>
                   <ol className={viewMode === 'active' ? 'rule-grid' : 'rule-track'}>
                     {sorted.map((rule) => {
                       const [label, tone] = ruleStates[rule.state]
@@ -268,27 +266,25 @@ export function RuleTimeline({
                         <li className={'rule-card ' + tone} key={rule.ref}>
                           <div className="split">
                             <h3>{rule.title}</h3>
-                            <span className={'badge ' + tone}>{label}</span>
+                            <span className={'status-label ' + tone}>{label}</span>
                           </div>
-                          <div className="chip-row">
-                            <span className={'badge ' + (rule.space === 'team' ? 'info' : 'neutral')}>
-                              {rule.space === 'team' ? '团队通用底线' : '本项目专属'}
-                            </span>
-                            {rule.source_label && <span className="badge neutral">{rule.source_label}</span>}
+                          <div className="rule-card-meta">
+                            <span>{rule.space === 'team' ? '团队通用底线' : '本项目专属'}</span>
+                            {rule.source_label && <span>· {rule.source_label}</span>}
                             {rule.visibility === 'allowlist' && (
-                              <span className="badge warning">
-                                <LockKeyhole size={11} aria-hidden />仅指定成员可见
+                              <span className="status-label warning">
+                                <LockKeyhole size={13} aria-hidden />仅指定成员可见
                               </span>
                             )}
                           </div>
                           {rule.amount !== null && (
-                            <div className="amount">
+                            <div className="amount tabular">
                               <strong>{rule.amount}</strong>
                               <span>元</span>
                             </div>
                           )}
                           <p>{rule.body}</p>
-                          <div className="rule-dates">
+                          <div className="rule-dates tabular">
                             {rule.state === 'proposal' ? (
                               <span>记录于 {rule.recorded_on}</span>
                             ) : (
@@ -299,12 +295,12 @@ export function RuleTimeline({
                             )}
                             {rule.replaces && (
                               <span className="arrow-label">
-                                <ArrowRight size={13} />已替代旧规则 {rule.replaces}
+                                <ArrowRight size={14} />已替代旧规则 {rule.replaces}
                               </span>
                             )}
                           </div>
                           <div className="split">
-                            <span className="muted mono">编号 {rule.ref} · {rule.release_name}</span>
+                            <span className="muted tabular">编号 {rule.ref} · {rule.release_name}</span>
                             <button type="button" className="text-link" onClick={() => onAskRule(askQuestion)}>
                               试问这条规则
                             </button>

@@ -105,13 +105,13 @@ function ComparePublication({ item, meta, actor, mode, onClose }: {
   return (
     <Dialog title="对比发布前后的问答结果" onClose={onClose}>
       <form className="form-stack" onSubmit={compare}>
-        <p className="muted">正式生效时点 <code>{timestamp(approval?.effective_from)}</code></p>
+        <p className="muted tabular">正式生效时点 <code>{timestamp(approval?.effective_from)}</code></p>
         <label>
           对照问题
           <input value={question} onChange={(e) => setQuestion(e.target.value)} required />
         </label>
         <div className="actions">
-          <button className="button primary" disabled={pending || !prior || !question.trim()}>
+          <button type="submit" className="button primary" disabled={pending || !prior || !question.trim()}>
             <Scale size={16} />{pending ? '正在复验' : '运行前后对照'}
           </button>
         </div>
@@ -122,13 +122,13 @@ function ComparePublication({ item, meta, actor, mode, onClose }: {
               <article className="evidence-meta" key={label}>
                 <h3>{label}</h3>
                 {typeof value.result.amount === 'number' && (
-                  <div className="amount">
+                  <div className="amount tabular">
                     <strong>{value.result.amount}</strong>
                     <span>元 / {value.result.unit}</span>
                   </div>
                 )}
                 <p>{value.result.answer}</p>
-                <p className="muted mono">{value.result.citations?.join(' / ')}</p>
+                <p className="muted tabular">{value.result.citations?.join(' / ')}</p>
               </article>
             ))}
           </div>
@@ -236,7 +236,9 @@ function ReviewForm({ candidate, actor, canApprove, onDone }: {
               }}
             >
               <option value="">选择事项</option>
-              {Object.entries(families).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+              {Object.entries(families)
+                .filter(([key]) => key !== 'mail' || family === 'mail')
+                .map(([key, label]) => <option key={key} value={key}>{label}</option>)}
               <option value="custom">其他事项</option>
             </select>
           </label>
@@ -272,7 +274,8 @@ function ReviewForm({ candidate, actor, canApprove, onDone }: {
               <button
                 key={opt.id}
                 type="button"
-                aria-pressed={operation === opt.id}
+                role="radio"
+                aria-checked={operation === opt.id}
                 onClick={() => setOperation(opt.id)}
               >
                 <strong>{opt.title}</strong>
@@ -407,7 +410,7 @@ function ReviewForm({ candidate, actor, canApprove, onDone }: {
 
         {candidate.state !== 'published' && (
           <div className="actions">
-            <button className="button primary">
+            <button type="submit" className="button primary">
               {busy ? '正在核准…' : '确认条款，进入下一步发布'}
             </button>
           </div>
@@ -636,7 +639,7 @@ export function ReviewWorkbench({
   return (
     <section className="page shell-width">
       <PageHeading title="审核发布">
-        把文档更新、群聊纠错和飞书修改统一走完「核对条款 → 定时生效 → 发布对照」三步闭环。
+        把文档更新、群聊纠错和飞书修改统一走完「核对条款、定时生效、发布对照」三步闭环。
         <span className="sr-only">当前项目 {spaceName}</span>
       </PageHeading>
 
@@ -648,7 +651,7 @@ export function ReviewWorkbench({
           <p><LockKeyhole size={15} /> 当前身份「{info?.label ?? actor}」没有「{spaceName}」的操作权限。</p>
           {ownerEntry && (
             <button type="button" className="button primary" onClick={() => onActorChange(ownerEntry[0])}>
-              <UserCheck size={15} />一键切换为负责人（{ownerName}）体验审核
+              <UserCheck size={15} />切换为负责人（{ownerName}）体验审核
             </button>
           )}
         </div>
@@ -657,7 +660,7 @@ export function ReviewWorkbench({
           <p>当前身份「{info?.label ?? actor}」仅可查看或导入材料；核准与正式发布需由项目负责人「{ownerName}」操作。</p>
           {ownerEntry && (
             <button type="button" className="button primary" onClick={() => onActorChange(ownerEntry[0])}>
-              <UserCheck size={15} />一键切换为负责人（{ownerName}）体验审核
+              <UserCheck size={15} />切换为负责人（{ownerName}）体验审核
             </button>
           )}
         </div>
@@ -666,7 +669,7 @@ export function ReviewWorkbench({
       <ol className="workflow-stepper" aria-label="规则审核发布流程">
         {stepsInfo.map((step) => (
           <li key={step.title} className={`step-card ${step.state}`}>
-            <strong>{step.state === 'done' && <CheckCircle2 size={14} />}{step.title}</strong>
+            <strong>{step.state === 'done' && <CheckCircle2 size={15} />}{step.title}</strong>
             <span>{step.desc}</span>
           </li>
         ))}
@@ -675,14 +678,14 @@ export function ReviewWorkbench({
       <div className="sub-tabs" role="tablist" aria-label="审核工作区功能">
         <button type="button" role="tab" aria-selected={subTab === 'review'} onClick={() => setSubTab('review')}>
           <Scale size={15} />待审核规则
-          {reviewPendingCount > 0 && <span className="badge info">{reviewPendingCount}</span>}
+          {reviewPendingCount > 0 && <span className="tab-count tabular">{reviewPendingCount}</span>}
         </button>
         <button type="button" role="tab" aria-selected={subTab === 'import'} onClick={() => setSubTab('import')}>
           <FileUp size={15} />导入新材料
         </button>
         <button type="button" role="tab" aria-selected={subTab === 'tickets'} onClick={() => setSubTab('tickets')}>
           <TicketIcon size={15} />问题工单
-          {openTicketsCount > 0 && <span className="badge warning">{openTicketsCount}</span>}
+          {openTicketsCount > 0 && <span className="tab-count tabular">{openTicketsCount}</span>}
         </button>
         <button type="button" role="tab" aria-selected={subTab === 'feishu'} onClick={() => setSubTab('feishu')}>
           <FileDiff size={15} />飞书文档同步
@@ -694,7 +697,7 @@ export function ReviewWorkbench({
           <div className="panel-heading">
             <h2 id="rule-review-heading" tabIndex={-1}><Scale size={17} />待审核规则</h2>
             <div className="chip-row">
-              <span className="muted">共 {candidates.length} 条</span>
+              <span className="muted tabular">共 {candidates.length} 条</span>
               <button type="button" className="button outline" onClick={() => setSubTab('import')}>
                 + 导入更多材料
               </button>
@@ -726,95 +729,100 @@ export function ReviewWorkbench({
               </div>
             ) : (
               <>
-                <div className="candidate-list" role="listbox" aria-label="审核队列">
-                  {candidates.map((c) => (
-                    <button
-                      key={c.id}
-                      type="button"
-                      className="candidate-item"
-                      aria-pressed={item.id === c.id}
-                      onClick={() => setSelected(c.id)}
-                    >
-                      <div className="split">
-                        <strong>#{c.id} · {c.source}</strong>
-                        <div className="chip-row">
-                          <span className={'badge ' + stateTones[c.state]}>{stateLabels[c.state]}</span>
-                          {c.rolled_back && <span className="badge neutral">已回退</span>}
-                        </div>
-                      </div>
-                      <span className="muted">
-                        {c.extraction.signal === 'user_feedback' ? '用户纠错' : signalLabel(c.extraction.signal)}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-
-                <div className="review-detail">
-                  <div className="form-stack">
-                    <h3>候选原文</h3>
-                    <DocumentExcerpt
-                      text={item.full_text}
-                      quote={item.quote}
-                      start={item.start_offset}
-                      end={item.end_offset}
-                    />
+                <div className="review-master-detail">
+                  <div className="candidate-list" role="listbox" aria-label="审核队列">
+                    {candidates.map((c) => {
+                      const preview = c.approval?.body || c.extraction.suggested_rule || c.quote
+                      return (
+                        <button
+                          key={c.id}
+                          type="button"
+                          className="candidate-item"
+                          aria-pressed={item.id === c.id}
+                          onClick={() => setSelected(c.id)}
+                        >
+                          <div className="split">
+                            <strong className="tabular">#{c.id} · {c.source}</strong>
+                            <span className={'status-label ' + stateTones[c.state]}>
+                              {stateLabels[c.state]}{c.rolled_back ? ' · 已回退' : ''}
+                            </span>
+                          </div>
+                          {preview && <span className="candidate-preview">{preview}</span>}
+                          <span className="muted">
+                            {c.extraction.signal === 'user_feedback' ? '用户纠错' : signalLabel(c.extraction.signal)}
+                          </span>
+                        </button>
+                      )
+                    })}
                   </div>
-                  {isFeedback ? (
+
+                  <div className="review-detail-pane">
                     <div className="form-stack">
-                      <p><strong>原问题</strong> {item.extraction.question}</p>
-                      <p><strong>依据来源</strong> {item.extraction.evidence}</p>
-                      <p>
-                        <strong>依据核验</strong>{' '}
-                        {item.extraction.verification?.status === 'supported'
-                          ? '找到支持材料'
-                          : item.extraction.verification?.status === 'conflicting'
-                            ? '找到冲突材料'
-                            : '待人工核实'}
-                        {' · '}{item.extraction.verification?.text}
-                      </p>
-                      <p>
-                        <strong>{item.approval ? '核准口径' : '待核准口径'}</strong>{' '}
-                        {item.approval?.body ?? item.extraction.suggested_rule}
-                      </p>
-                      {item.regression && <p className="notice success">原题自动复验通过 · {item.regression.answer}</p>}
-                      {canApprove && item.state === 'pending' && (
-                        <div className="actions">
-                          <button className="button outline" disabled={busy} onClick={() => void decideFeedback('reject')}>
-                            驳回
-                          </button>
-                          <button className="button primary" disabled={busy} onClick={() => void decideFeedback('approve')}>
-                            核准更新
-                          </button>
-                        </div>
-                      )}
-                      {canApprove && item.state === 'pending' && (
-                        <details>
-                          <summary>编辑核准口径与生效时间</summary>
-                          <ReviewForm
-                            key={item.id + ':' + item.revision}
-                            candidate={item}
-                            actor={actor}
-                            canApprove={canApprove}
-                            onDone={async () => {
-                              setNotice('条款已核准，可点击下方按钮正式发布生效。')
-                              await load()
-                            }}
-                          />
-                        </details>
-                      )}
+                      <h3>候选原文</h3>
+                      <DocumentExcerpt
+                        text={item.full_text}
+                        quote={item.quote}
+                        start={item.start_offset}
+                        end={item.end_offset}
+                      />
                     </div>
-                  ) : (
-                    <ReviewForm
-                      key={item.id + ':' + item.revision}
-                      candidate={item}
-                      actor={actor}
-                      canApprove={canApprove}
-                      onDone={async () => {
-                        setNotice('条款已核准，请点击下方「正式发布生效」使其对外生效。')
-                        await load()
-                      }}
-                    />
-                  )}
+                    {isFeedback ? (
+                      <div className="form-stack">
+                        <p><strong>原问题</strong> {item.extraction.question}</p>
+                        <p><strong>依据来源</strong> {item.extraction.evidence}</p>
+                        <p>
+                          <strong>依据核验</strong>{' '}
+                          {item.extraction.verification?.status === 'supported'
+                            ? '找到支持材料'
+                            : item.extraction.verification?.status === 'conflicting'
+                              ? '找到冲突材料'
+                              : '待人工核实'}
+                          {' · '}{item.extraction.verification?.text}
+                        </p>
+                        <p>
+                          <strong>{item.approval ? '核准口径' : '待核准口径'}</strong>{' '}
+                          {item.approval?.body ?? item.extraction.suggested_rule}
+                        </p>
+                        {item.regression && <p className="notice success">原题自动复验通过 · {item.regression.answer}</p>}
+                        {canApprove && item.state === 'pending' && (
+                          <div className="actions">
+                            <button type="button" className="button outline" disabled={busy} onClick={() => void decideFeedback('reject')}>
+                              驳回
+                            </button>
+                            <button type="button" className="button primary" disabled={busy} onClick={() => void decideFeedback('approve')}>
+                              核准更新
+                            </button>
+                          </div>
+                        )}
+                        {canApprove && item.state === 'pending' && (
+                          <details className="settings-details">
+                            <summary>编辑核准口径与生效时间</summary>
+                            <ReviewForm
+                              key={item.id + ':' + item.revision}
+                              candidate={item}
+                              actor={actor}
+                              canApprove={canApprove}
+                              onDone={async () => {
+                                setNotice('条款已核准，可点击下方按钮正式发布生效。')
+                                await load()
+                              }}
+                            />
+                          </details>
+                        )}
+                      </div>
+                    ) : (
+                      <ReviewForm
+                        key={item.id + ':' + item.revision}
+                        candidate={item}
+                        actor={actor}
+                        canApprove={canApprove}
+                        onDone={async () => {
+                          setNotice('条款已核准，请点击下方「正式发布生效」使其对外生效。')
+                          await load()
+                        }}
+                      />
+                    )}
+                  </div>
                 </div>
 
                 {item.state === 'approved' && (
@@ -833,7 +841,7 @@ export function ReviewWorkbench({
 
                 {item.state === 'published' && (
                   <div className="notice success split publish-callout">
-                    <span>
+                    <span className="tabular">
                       已作为快照 <code>H{item.id}</code> 正式发布（条款 <code>{item.published_ref}</code>）
                       {item.rolled_back && ' · 已回退'}
                     </span>
@@ -932,6 +940,7 @@ export function ReviewWorkbench({
             )}
             <div className="actions">
               <button
+                type="submit"
                 className="button primary"
                 disabled={busy || !allowed || (inputTab === 'sample' ? !sample : !source.trim() || !meta.has_api_key)}
               >
@@ -946,7 +955,7 @@ export function ReviewWorkbench({
         <section className="panel">
           <div className="panel-heading">
             <h2><TicketIcon size={17} />问题工单</h2>
-            <span className="muted">{openTicketsCount} 件待处理</span>
+            <span className="muted tabular">{openTicketsCount} 件待处理</span>
           </div>
           <div className="panel-body ticket-list">
             <p className="muted">
@@ -958,11 +967,11 @@ export function ReviewWorkbench({
               <article key={t.id} className="ticket-row">
                 <div className="form-stack">
                   <div className="chip-row">
-                    <code>#{t.id}</code>
-                    <span className={'badge ' + (t.status === 'open' ? 'warning' : 'success')}>
+                    <code className="tabular">#{t.id}</code>
+                    <span className={'status-label ' + (t.status === 'open' ? 'warning' : 'success')}>
                       {t.status === 'open' ? '待处理' : t.status === 'dismissed' ? '原规则已核对' : '已处理'}
                     </span>
-                    <span>
+                    <span className="muted">
                       {({ confirm: '规则冲突', supplement: '补证请求', change_request: '规则变更', outdated: '答案过时反馈' } as Record<string, string>)[t.kind] ?? t.kind}
                     </span>
                   </div>
@@ -975,11 +984,11 @@ export function ReviewWorkbench({
                   ))}
                   {t.reports?.map((report) => (
                     <div key={report.run_id}>
-                      <small className="muted">{report.reporter} · {timestamp(clockInput(report.reported_at))}（北京时间）</small>
+                      <small className="muted tabular">{report.reporter} · {timestamp(clockInput(report.reported_at))}（北京时间）</small>
                       <p className="feedback-note">{report.note}</p>
                     </div>
                   ))}
-                  <div className="chip-row muted">
+                  <div className="chip-row muted tabular">
                     <span>负责人 {t.owner}</span>
                     {t.report_count !== undefined && <span>{t.report_count} 次反馈</span>}
                     {t.evidence_refs.map((ref) => <code key={ref}>{ref}</code>)}
@@ -989,12 +998,12 @@ export function ReviewWorkbench({
                 {t.is_owner && t.status === 'open' && (
                   <div className="form-stack">
                     {(t.kind === 'change_request' || t.kind === 'outdated') && meta.available_releases.includes('R1') && (
-                      <button className="button outline" disabled={busy} onClick={() => setTicketConfirm(t)}>
+                      <button type="button" className="button outline" disabled={busy} onClick={() => setTicketConfirm(t)}>
                         按签发单发布新版 (R1)
                       </button>
                     )}
                     {t.kind === 'outdated' && (
-                      <button className="button outline" disabled={busy} onClick={() => void dismissFeedback(t)}>
+                      <button type="button" className="button outline" disabled={busy} onClick={() => void dismissFeedback(t)}>
                         原规则无误
                       </button>
                     )}
@@ -1027,11 +1036,11 @@ export function ReviewWorkbench({
         <Dialog title="确认正式发布生效" onClose={() => { if (!busy) setPublishConfirm(false) }}>
           <div className="form-stack">
             <p>{item.approval?.body}</p>
-            <p>生效时间 <code>{timestamp(item.approval?.effective_from)}</code></p>
+            <p className="tabular">生效时间 <code>{timestamp(item.approval?.effective_from)}</code></p>
             {item.approval?.replaces && <p>替代条款 <code>{item.approval.replaces}</code></p>}
             {error && <p className="notice danger" role="alert">{error}</p>}
             <div className="actions">
-              <button className="button primary" disabled={busy} onClick={publish}>
+              <button type="button" className="button primary" disabled={busy} onClick={publish}>
                 {busy ? '正在发布' : '确认发布'}
               </button>
             </div>
@@ -1049,7 +1058,7 @@ export function ReviewWorkbench({
             <p className="muted">历史快照 <code>H{item.id}</code> 仍将保留并可随时回放对照。</p>
             {error && <p className="notice danger" role="alert">{error}</p>}
             <div className="actions">
-              <button className="button primary" disabled={busy} onClick={rollback}>
+              <button type="button" className="button primary" disabled={busy} onClick={rollback}>
                 {busy ? '正在回退' : '确认回退'}
               </button>
             </div>
@@ -1064,7 +1073,7 @@ export function ReviewWorkbench({
             <p className="muted">后端会核对 R1 签发单是否包含对应规则变更。</p>
             {error && <p className="notice danger" role="alert">{error}</p>}
             <div className="actions">
-              <button className="button primary" disabled={busy} onClick={publishTicket}>确认发布 R1</button>
+              <button type="button" className="button primary" disabled={busy} onClick={publishTicket}>确认发布 R1</button>
             </div>
           </div>
         </Dialog>
