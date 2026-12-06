@@ -3,7 +3,11 @@ import sqlite3
 import unittest
 from unittest.mock import Mock, patch
 
-from agent_harness.feishu_bot import enqueue_message, process_message
+from threading import Event
+
+from agent_harness.feishu import FeishuError
+from agent_harness.feishu_bot import enqueue_message, group_answer, process_message
+from agent_harness.feishu_webhook import _card_response
 from agent_harness.harness import Harness, execute
 
 
@@ -127,3 +131,109 @@ class DiscussionCaptureTests(unittest.TestCase):
             self.assertTrue(process_message(self.db, self.client))
         ask.assert_not_called()
         self.client.send_review_card.assert_called_once()
+
+    def test_capture_permission_denied_replies_without_infinite_retry(self):
+        perm_event = event()
+        perm_event["event"]["message"]["message_id"] = "om_perm_denied"
+        self.client.discussion_messages.side_effect = FeishuError("飞书 API HTTP 400，错误码 99991672", code=99991672)
+        self.assertTrue(enqueue_message(self.db, perm_event))
+        self.assertTrue(process_message(self.db, self.client))
+        self.client.reply_card.assert_called_once()
+        card = self.client.reply_card.call_args.args[1]
+        self.assertIn("99991672", json.dumps(card, ensure_ascii=False))
+        status = self.db.execute(
+            "SELECT status, attempts FROM feishu_bot_messages WHERE message_id='om_perm_denied'"
+        ).fetchone()
+        self.assertEqual((status["status"], status["attempts"]), ("sent", 0))
+
+    def test_owner_can_approve_discussion_card_and_group_answer_updates(self):
+        kit_decision = "青禾项目确认一下，今后活动物料报销统一按 380 元/场执行"
+        kit_rule = "青禾普通场次的现场物料采购，每场上限 380 元。"
+        kit_event = event()
+        kit_event["event"]["message"]["message_id"] = "om_kit_capture"
+        self.client.discussion_messages.return_value = [
+            dict(message_id="om_kit_msg", create_time="3", msg_type="text", chat_id="oc_demo",
+                 sender={"sender_type": "user"}, body={"content": json.dumps({"text": kit_decision})}),
+            dict(message_id="om_kit_capture", create_time="5", msg_type="text", chat_id="oc_demo",
+                 sender={"sender_type": "user"}, body={"content": json.dumps({"text": "沉淀上述结论"})}),
+        ]
+        self.model.extract.return_value = ({"claims": [{
+            "quote": kit_decision, "project": "qinghe", "effective_text": None, "rule_text": kit_rule,
+        }]}, {})
+        self.assertTrue(enqueue_message(self.db, kit_event))
+        self.assertTrue(process_message(self.db, self.client))
+        _, card, _ = self.client.send_review_card.call_args.args
+        card_json = json.dumps(card, ensure_ascii=False)
+        self.assertIn("Q01#kit", card_json)
+        actions = [
+            button["value"]
+            for block in card["elements"]
+            if block["tag"] == "action"
+            for button in block["actions"]
+            if "value" in button
+        ]
+        approve_value = next(v for v in actions if v["action"] == "approve_feishu_discussion")
+
+        notify = Event()
+        denied = _card_response(self.db, notify, "ou_zhou", approve_value, None, None)
+        self.assertEqual(denied["toast"]["type"], "error")
+        self.assertEqual(
+            self.db.execute("SELECT state FROM raw_candidates WHERE id=?", (approve_value["candidate"],)).fetchone()[0],
+            "pending",
+        )
+
+        approved = _card_response(self.db, notify, "ou_owner", approve_value, None, None)
+        self.assertEqual(approved["toast"]["type"], "success")
+        self.assertEqual(approved["card"]["data"]["header"]["template"], "green")
+        row = self.db.execute(
+            "SELECT state, published_ref FROM raw_candidates WHERE id=?", (approve_value["candidate"],)
+        ).fetchone()
+        self.assertEqual(row["state"], "published")
+        self.assertTrue(row["published_ref"].endswith("#kit"))
+
+        duplicate = _card_response(self.db, notify, "ou_owner", approve_value, None, None)
+        self.assertEqual(duplicate["toast"]["type"], "info")
+
+        class FakeModel:
+            def generate(self, trace, context, evidence, correction=None):
+                item = next(e for e in evidence if e["ref"] == row["published_ref"])
+                return {
+                    "status": "answer", "topic_ref": item["ref"],
+                    "answer": "青禾普通场次现场物料采购每场上限 380 元。",
+                    "purposes": ["requirement"],
+                    "claims": [{"kind": "requirement", "ref": item["ref"], "quote": item["body"]}],
+                    "citations": [item["ref"]], "conflict_refs": [], "amount": 380, "unit": "场",
+                }, None
+
+            def review_claims(self, trace, context, claims, alternatives):
+                return {"purposes": ["requirement"], "supported_claims": [0],
+                        "comparisons": ["compatible"] * len(alternatives)}
+
+        self.h.model = FakeModel()
+        with patch.dict("os.environ", {"FEISHU_GROUP_SHARED_DOCS": "Q01"}):
+            qa = group_answer(self.h, "青禾普通场次的现场物料每场上限多少？")
+        self.assertEqual(qa["amount"], 380)
+        self.assertEqual(qa["citations"][0]["title"], "群聊讨论 · 负责人核准")
+        self.assertEqual(qa["citations"][0]["body"], kit_rule)
+
+    def test_owner_can_reject_discussion_card(self):
+        self.assertTrue(enqueue_message(self.db, event()))
+        self.assertTrue(process_message(self.db, self.client))
+        _, card, _ = self.client.send_review_card.call_args.args
+        actions = [
+            button["value"]
+            for block in card["elements"]
+            if block["tag"] == "action"
+            for button in block["actions"]
+            if "value" in button
+        ]
+        reject_value = next(v for v in actions if v["action"] == "reject_feishu_discussion")
+
+        notify = Event()
+        rejected = _card_response(self.db, notify, "ou_owner", reject_value, None, None)
+        self.assertEqual(rejected["toast"]["type"], "success")
+        self.assertEqual(rejected["card"]["data"]["header"]["template"], "grey")
+        row = self.db.execute(
+            "SELECT state, published_ref FROM raw_candidates WHERE id=?", (reject_value["candidate"],)
+        ).fetchone()
+        self.assertEqual((row["state"], row["published_ref"]), ("rejected", None))

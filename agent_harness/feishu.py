@@ -149,7 +149,7 @@ class FeishuClient:
                                            "content": encode(card), "uuid": key},
                       token=self._token(as_bot=True))
 
-    def add_reaction(self, message_id, emoji_type="EYES"):
+    def add_reaction(self, message_id, emoji_type="OnIt"):
         result = self._request(
             f"/im/v1/messages/{message_id}/reactions",
             method="POST",

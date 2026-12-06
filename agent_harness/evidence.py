@@ -69,7 +69,7 @@ def render_claims(claims, purposes, space_names=None):
 
 def competing_requirements(claims, candidates, active, question):
     """Compare signed clauses in the same active scope, including those missed by retrieval."""
-    conflicts, alternatives = set(), []
+    conflicts, alternatives, seen_pairs = set(), [], set()
     for index, claim in enumerate(claims):
         if claim["kind"] != "requirement":
             continue
@@ -85,8 +85,11 @@ def competing_requirements(claims, candidates, active, question):
             ):
                 conflicts.update((selected["ref"], other["ref"]))
             else:
-                alternatives.append(dict(claim=index, ref=other["ref"], body=other["body"],
-                                         conditions=json.loads(other["conditions"])))
+                pair = tuple(sorted((selected["ref"], other["ref"])))
+                if pair not in seen_pairs:
+                    seen_pairs.add(pair)
+                    alternatives.append(dict(claim=index, ref=other["ref"], body=other["body"],
+                                             conditions=json.loads(other["conditions"])))
     return conflicts, alternatives
 
 
@@ -107,25 +110,28 @@ def opposite_modalities(quote, body):
 def verify_assessment(assessment, purposes, claims, alternatives):
     """Apply the independent review only if it covers the full proposed answer and every alternative."""
     if not isinstance(assessment, dict):
-        return None, "claim_review_unavailable"
+        return None, "claim_review_unavailable", None
     expected = assessment.get("purposes")
     supported = assessment.get("supported_claims")
     comparisons = assessment.get("comparisons")
     if (not isinstance(expected, list) or not expected
             or any(not isinstance(kind, str) or kind not in PURPOSES for kind in expected)
-            or not isinstance(supported, list) or any(type(index) is not int for index in supported)
+            or not isinstance(supported, list)
+            or any(type(index) is not int or not 0 <= index < len(claims) for index in supported)
             or not isinstance(comparisons, list) or len(comparisons) != len(alternatives)
             or any(value not in ("compatible", "conflict", "uncertain") for value in comparisons)):
-        return None, "invalid_claim_review"
+        return None, "invalid_claim_review", None
     if set(expected) != set(purposes):
-        return None, "purpose_mismatch"
-    if set(supported) != set(range(len(claims))):
-        return None, "irrelevant_or_unsupported_claim"
+        return None, "purpose_mismatch", None
+    kept = sorted(set(supported))
+    if not kept or {claims[i]["kind"] for i in kept} != {claim["kind"] for claim in claims}:
+        return None, "irrelevant_or_unsupported_claim", None
+    kept_set = set(kept)
     conflicts = set()
     for related, comparison in zip(alternatives, comparisons, strict=True):
-        if comparison != "compatible":
+        if related["claim"] in kept_set and comparison != "compatible":
             conflicts.update((claims[related["claim"]]["ref"], related["ref"]))
-    return conflicts, None
+    return conflicts, None, kept
 
 
 def reported_conflict(output, candidates):

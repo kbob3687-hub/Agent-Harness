@@ -1280,7 +1280,7 @@ class FeishuFlowTests(unittest.TestCase):
             with patch("agent_harness.feishu_bot._ask_backend") as ask:
                 self.assertTrue(process_message(self.db, client))
             ask.assert_not_called()
-            client.add_reaction.assert_any_call("om_empty", "EYES")
+            client.add_reaction.assert_any_call("om_empty", "OnIt")
             client.delete_reaction.assert_called_once_with("om_empty", "rx_eyes_1")
             client.add_reaction.assert_any_call("om_empty", "DONE")
             card = client.reply_card.call_args.args[1]
@@ -1511,13 +1511,13 @@ class FeishuClientTests(unittest.TestCase):
              patch.object(client, "_request", side_effect=fake_request):
             self.assertEqual(client.reply_card("om_1", {"header": {}}), "om_reply")
             self.assertEqual(client.reply_card("om_1", {"header": {}}, uuid="cb_123"), "om_reply")
-            self.assertEqual(client.add_reaction("om_1", "EYES"), "rx_demo")
+            self.assertEqual(client.add_reaction("om_1", "OnIt"), "rx_demo")
             client.delete_reaction("om_1", "rx_demo")
 
         self.assertEqual(requests[0][2]["uuid"], "om_1")
         self.assertEqual(requests[1][2]["uuid"], "cb_123")
         self.assertEqual((requests[2][0], requests[2][1], requests[2][2]),
-                         ("POST", "/im/v1/messages/om_1/reactions", {"reaction_type": {"emoji_type": "EYES"}}))
+                         ("POST", "/im/v1/messages/om_1/reactions", {"reaction_type": {"emoji_type": "OnIt"}}))
         self.assertEqual((requests[3][0], requests[3][1]), ("DELETE", "/im/v1/messages/om_1/reactions/rx_demo"))
 
 

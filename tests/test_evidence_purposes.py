@@ -292,3 +292,108 @@ class EvidencePurposeTests(unittest.TestCase):
         self.assertNotEqual(fresh._release()["name"], "R0")
         ref_seq = self.db.execute("SELECT release_seq FROM docs WHERE id='A8'").fetchone()[0]
         self.assertGreater(ref_seq, original["seq"])
+
+    def test_retired_middle_replacement_keeps_predecessor_suppressed(self):
+        from agent_harness.hybrid import _pool
+        from agent_harness.harness import instant
+
+        seq = self.h._release()["seq"]
+        for doc_id, ref, body, starts, replaces in [
+            ("U10", "U10#handover", "领用记录完成后方可转交歧管。", "2026-12-01T10:00:00+08:00", "A1#handover"),
+            ("U11", "U11#handover", "双人核对后方可转交歧管。", "2026-12-02T10:00:00+08:00", "U10#handover"),
+        ]:
+            self.db.execute(
+                "INSERT INTO docs VALUES(?,?,'north','sop','space_member',?,?)",
+                (doc_id, seq, starts[:10], doc_id),
+            )
+            self.db.execute(
+                "INSERT INTO chunks(ref,doc,family,body,starts,replaces) VALUES(?,?,?,?,?,?)",
+                (ref, doc_id, "handover", body, starts, replaces),
+            )
+            self.db.execute("INSERT INTO rule_windows VALUES(?,?,?,?)", (ref, starts, None, replaces))
+        self.db.execute(
+            "INSERT INTO knowledge_retirements VALUES(?,?,?,?,?)",
+            ("U10#handover", seq, "2026-12-02T10:00:00+08:00", "replace", "U11#handover"),
+        )
+        self.db.commit()
+
+        at = instant("2026-12-03T10:00:00+08:00")
+        rows, _, _ = _pool(self.h, "reader", self.h._release(), "north", at)
+        refs = {r["ref"] for r in rows if r["space"] == "north" and r["source_type"] == "sop"}
+        self.assertEqual(refs, {"A2#handover", "U11#handover"})
+
+        scoped_rows, _, _ = _pool(
+            self.h, "reader", self.h._release(), "north", at, group_refs=["A1#handover", "U11#handover"]
+        )
+        self.assertEqual({r["ref"] for r in scoped_rows}, {"U11#handover"})
+
+    def test_competing_requirements_deduplicates_symmetric_pairs(self):
+        from agent_harness.evidence import competing_requirements
+        from agent_harness.hybrid import _pool
+        from agent_harness.harness import instant
+
+        a, b = "A1#handover", "A2#handover"
+        self.db.execute("UPDATE chunks SET body='领用记录完成后方可转交歧管。' WHERE ref=?", (b,))
+        self.db.commit()
+        rows, _, _ = _pool(self.h, "reader", self.h._release(), "north", instant(AT))
+        by_ref = {r["ref"]: r for r in rows if r["ref"] in (a, b)}
+        claims = [
+            {"kind": "requirement", "ref": a, "quote": by_ref[a]["body"]},
+            {"kind": "requirement", "ref": b, "quote": by_ref[b]["body"]},
+        ]
+        conflicts, alternatives = competing_requirements(claims, by_ref, by_ref, "歧管交接要求？")
+        self.assertEqual(conflicts, set())
+        self.assertEqual(len(alternatives), 1)
+
+    def test_independent_review_trims_irrelevant_extra_claim_when_primary_supported(self):
+        from agent_harness.harness import tokens
+
+        self.db.execute("UPDATE docs SET visibility='allowlist' WHERE id='A2'")
+        self.db.execute(
+            "INSERT INTO docs VALUES('A4',1,'north','sop','space_member','2026-11-20','A4')"
+        )
+        extra_body = "歧管雨天转交时物料上限降为 150 元。"
+        chunk_id = self.db.execute(
+            "INSERT INTO chunks(ref,doc,family,body,starts) VALUES('A4#rain','A4','rain',?,'2026-11-20T00:00:00+08:00') RETURNING id",
+            (extra_body,),
+        ).fetchone()[0]
+        self.db.execute(
+            "INSERT INTO rule_windows VALUES('A4#rain','2026-11-20T00:00:00+08:00',NULL,NULL)"
+        )
+        self.db.execute("INSERT INTO search(rowid,tokens) VALUES(?,?)", (chunk_id, " ".join(tokens(extra_body))))
+        self.db.commit()
+
+        a, extra = "A1#handover", "A4#rain"
+        answer_out = {
+            "status": "answer", "topic_ref": a, "answer": "附带了无关雨天规则。",
+            "purposes": ["requirement"],
+            "claims": [
+                {"kind": "requirement", "ref": a, "quote": RULES["A1"]},
+                {"kind": "requirement", "ref": extra, "quote": "歧管雨天转交时物料上限降为 150 元。"},
+            ],
+            "citations": [a, extra], "conflict_refs": [], "amount": None, "unit": None,
+        }
+        model = Model(answer_out)
+        with patch.object(model, "review_claims", return_value={
+            "purposes": ["requirement"], "supported_claims": [0], "comparisons": [],
+        }):
+            run = self.ask(model, "歧管交接佩戴徽章要求？")
+        self.assertEqual(run["result"]["status"], "answer")
+        self.assertEqual(run["result"]["citations"], [a])
+        self.assertNotIn("150", run["result"]["answer"])
+
+        mixed = {
+            "status": "answer", "topic_ref": a, "answer": "混合。",
+            "purposes": ["requirement", "fact"],
+            "claims": [
+                {"kind": "requirement", "ref": a, "quote": RULES["A1"]},
+                {"kind": "fact", "ref": "A3#progress", "quote": "歧管已完成压力复测。"},
+            ],
+            "citations": [a, "A3#progress"], "conflict_refs": [], "amount": None, "unit": None,
+        }
+        mixed_model = Model(mixed)
+        with patch.object(mixed_model, "review_claims", return_value={
+            "purposes": ["requirement", "fact"], "supported_claims": [0], "comparisons": [],
+        }):
+            rejected = self.ask(mixed_model, "歧管交接佩戴徽章要求？以及进度如何？")
+        self.assertEqual(rejected["result"]["status"], "need_evidence")

@@ -115,7 +115,7 @@ def _pool(harness, actor, snap, project, at, group_refs=None):
     scope, params = harness._readable(actor, snap["seq"], project)
     visible, visible_params = harness._readable(actor, snap["seq"], project, group_refs=group_refs)
     rows = harness.db.execute(
-        """WITH eligible AS (
+        """WITH started AS (
            SELECT c.*,d.visibility,d.space,d.source_type,d.recorded_on,d.digest,
                   w.starts AS valid_from,w.ends AS valid_until,w.replaces AS predecessor,
                   coalesce(a.conditions, '{}') AS conditions, v.value AS rule_value
@@ -123,15 +123,16 @@ def _pool(harness, actor, snap, project, at, group_refs=None):
            LEFT JOIN clause_conditions a ON a.ref=c.ref LEFT JOIN clause_values v ON v.ref=c.ref"""
         + scope
         + """ AND d.source_type!='archived' AND w.starts<=? AND (w.ends IS NULL OR ?<w.ends)
-           AND NOT EXISTS (SELECT 1 FROM knowledge_retirements k WHERE k.ref=c.ref
-                           AND k.release_seq<=? AND k.effective_from<=?)
            )
-           SELECT e.* FROM eligible e JOIN chunks c ON c.ref=e.ref JOIN docs d ON d.id=c.doc"""
+           SELECT e.* FROM started e JOIN chunks c ON c.ref=e.ref JOIN docs d ON d.id=c.doc"""
         + visible + """ AND NOT EXISTS (
-             SELECT 1 FROM eligible newer WHERE newer.predecessor=e.ref
+             SELECT 1 FROM knowledge_retirements k WHERE k.ref=e.ref
+               AND k.release_seq<=? AND k.effective_from<=?
+           ) AND NOT EXISTS (
+             SELECT 1 FROM started newer WHERE newer.predecessor=e.ref
                AND newer.space=e.space AND newer.family=e.family
            ) ORDER BY e.ref""",
-        (*params, at, at, snap["seq"], at, *visible_params),
+        (*params, at, at, *visible_params, snap["seq"], at),
     ).fetchall()
     return rows, visible, visible_params
 
@@ -666,7 +667,7 @@ def ask(
                     for claim in claims
                 ]
                 assessment = review(trace, context, review_claims, alternatives) if review else None
-                conflicts, reason = verify_assessment(assessment, output["purposes"], claims, alternatives)
+                conflicts, reason, kept = verify_assessment(assessment, output["purposes"], claims, alternatives)
                 if reason:
                     trace.log("model_validation", decision="rejected", reason=reason)
                     return None
@@ -676,11 +677,23 @@ def ask(
                               evidence_ids=sorted(conflicts))
                     stop("rule_conflict")
                     return confirm_conflict()
+                claims = [claims[i] for i in kept]
+                if comparison_mode and not set(projects).issubset(
+                    {candidates[c["ref"]]["space"] for c in claims}
+                ):
+                    trace.log("model_validation", decision="rejected", reason="comparison_missing_project")
+                    return None
                 if applicable:
+                    decisive = {c["ref"] for c in claims if c["kind"] == "requirement"}
+                    if decisive & pending_refs != {applicable}:
+                        trace.log("model_validation", decision="rejected", reason="unresolved_conflict_claim")
+                        return None
                     trace.log("conflict_resolution", reason="applicability", ref=applicable)
                     pending_refs.clear()
                     trace.data["continuation"].pop("conflict_refs", None)
-                refs = list(dict.fromkeys(output["citations"]))
+                refs = list(dict.fromkeys(c["ref"] for c in claims))
+                if topic is None or topic["ref"] not in refs:
+                    topic = candidates[refs[0]]
                 trace.data["continuation"]["family"] = topic["family"]
                 _log_evidence(trace, [candidates[r] for r in refs])
                 trace.log("model_validation", decision="accepted", quote_checked=True, purposes=output["purposes"])

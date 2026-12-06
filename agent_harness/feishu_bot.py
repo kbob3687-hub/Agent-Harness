@@ -236,8 +236,21 @@ def _shared_refs(h, shared, documents, project):
                                JOIN raw_candidates r ON r.id=f.candidate JOIN feishu_answer_context a
                                ON a.message_id=f.message_id JOIN feishu_bot_messages m ON m.message_id=f.message_id
                                WHERE f.decision='published' AND m.chat_id=?""", (os.getenv("FEISHU_GROUP_ID"),)):
-        if row["shared_source"] in shared:
+        if row["shared_source"] in shared or str(row["shared_source"]).startswith("discussion:"):
             refs[row["published_ref"]] = (row["shared_source"], "feedback")
+    for row in h.db.execute(
+        """SELECT r.message_id, r.candidates FROM feishu_discussion_reviews r
+           JOIN feishu_bot_messages m ON m.message_id=r.message_id
+           WHERE r.project=? AND m.chat_id=?""",
+        (project, os.getenv("FEISHU_GROUP_ID")),
+    ):
+        for candidate_id in json.loads(row["candidates"]):
+            published = h.db.execute(
+                "SELECT published_ref FROM raw_candidates WHERE id=? AND state='published' AND published_ref IS NOT NULL",
+                (candidate_id,),
+            ).fetchone()
+            if published:
+                refs[published["published_ref"]] = ("discussion:" + row["message_id"], "discussion")
     return refs
 
 
@@ -307,7 +320,7 @@ def _comparison_context(h, question, names, visible, as_of):
             phrases = QUOTED_TERMS.findall(body)
             if phrases:
                 source, origin = visible[row["ref"]]
-                origin = None if origin == "feedback" else origin
+                origin = None if origin in ("feedback", "discussion") else origin
                 return phrases, dict(title=origin["title"] if origin else h.doc_title(source),
                                      url=origin["url"] if origin else None, body=body,
                                      **source_authority("minutes"))
@@ -462,10 +475,13 @@ def _group_project_answer(h, question, as_of, project, label, visible, shared_do
                 if not row:
                     continue
                 origin = visible.get(ref, (None, None))[1]
-                title = "用户反馈 · 负责人核准" if origin == "feedback" else (
-                    origin["title"] if origin is not None else h.doc_title(row["id"])
+                title = (
+                    "用户反馈 · 负责人核准" if origin == "feedback"
+                    else "群聊讨论 · 负责人核准" if origin == "discussion"
+                    else origin["title"] if origin is not None
+                    else h.doc_title(row["id"])
                 )
-                url = origin["url"] if origin is not None and origin != "feedback" else None
+                url = origin["url"] if origin is not None and origin not in ("feedback", "discussion") else None
                 titles[ref] = title
                 conflict_clauses.append(dict(
                     title=title, url=url, body=row["body"], **source_authority(row["source_type"]),
@@ -520,6 +536,8 @@ def _group_project_answer(h, question, as_of, project, label, visible, shared_do
             title, url = h.doc_title(row["id"]), None
             if origin == "feedback":
                 title = "用户反馈 · 负责人核准"
+            elif origin == "discussion":
+                title = "群聊讨论 · 负责人核准"
             elif origin is not None:
                 title, url = origin["title"], origin["url"]
                 if "change_id" in origin.keys():
@@ -889,7 +907,7 @@ def _start_reaction(client, message_id):
     if not message_id.startswith("om_") or not callable(getattr(client, "add_reaction", None)):
         return None
     try:
-        reaction_id = client.add_reaction(message_id, "EYES")
+        reaction_id = client.add_reaction(message_id, "OnIt")
     except FeishuError as exc:
         logging.warning("添加思考中表情失败：%s", exc)
         return None

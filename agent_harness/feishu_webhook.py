@@ -18,6 +18,7 @@ from .feishu_bot import (
     process_message,
     select_clarify_project,
 )
+from .feishu_capture import decide_discussion_from_card
 from .feishu_feedback import (
     decide_from_card,
     feedback_action,
@@ -52,6 +53,8 @@ def _card_response(db, notify, open_id, value, fields, chat_id):
         return response
     if action == "reject_feishu_rule":
         return reject_from_card(db, open_id, value)
+    if action in ("approve_feishu_discussion", "reject_feishu_discussion"):
+        return decide_discussion_from_card(db, open_id, value)
     return approve_from_card(db, open_id, value)
 
 
