@@ -12,6 +12,7 @@ interface TopBarProps {
   activeTab: ActiveTab
   ownerFeedbackCount: number
   onTabChange: (tab: ActiveTab) => void
+  onGoHome: () => void
   actor: string
   onActorChange: (actor: string) => void
   workspace: string
@@ -50,7 +51,7 @@ function BrandMark() {
 }
 
 export function TopBar({
-  meta, activeTab, ownerFeedbackCount, onTabChange, actor, onActorChange, workspace, onWorkspaceChange,
+  meta, activeTab, ownerFeedbackCount, onTabChange, onGoHome, actor, onActorChange, workspace, onWorkspaceChange,
   asOf, onAsOfChange, release, onReleaseChange, mode, onModeChange, onKeyUpdated,
 }: TopBarProps) {
   const [dialog, setDialog] = useState<'date' | 'settings' | null>(null)
@@ -62,7 +63,7 @@ export function TopBar({
   return (
     <header className="workbench-header">
       <div className="header-main shell-width">
-        <button type="button" className="brand" onClick={() => onTabChange('qa')} aria-label="项目知识库首页">
+        <button type="button" className="brand" onClick={onGoHome} aria-label="项目知识库首页">
           <span className="brand-mark"><BrandMark /></span>
           <strong>项目知识库</strong>
         </button>

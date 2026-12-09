@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-  ArrowDownRight, ArrowUp, ArrowUpRight, BookOpen, ChevronDown, FileText,
+  ArrowDownRight, ArrowLeft, ArrowUp, ArrowUpRight, BookOpen, ChevronDown, FileText,
   MoreHorizontal, Plus, ReceiptText, Ticket, Wallet,
 } from 'lucide-react'
 import { api } from '../api'
@@ -14,6 +14,9 @@ interface Turn { question: string; context: Context; response: AskResponse }
 interface Props extends Context {
   meta: MetaResponse | null
   draftAsk?: { id: number; question: string }
+  showHome: boolean
+  onGoHome: () => void
+  onOpenConversation: () => void
   onSyncContext: (context: Omit<Context, 'release'>) => void
   onGoToGovernance: (workspace: string) => void
   onFeedback: () => void
@@ -181,7 +184,10 @@ function AnswerText({ result }: { result: AskResponse['result'] }) {
   )
 }
 
-export function QaWorkbench({ meta, actor, workspace, asOf, release, mode, draftAsk, onSyncContext, onGoToGovernance, onFeedback }: Props) {
+export function QaWorkbench({
+  meta, actor, workspace, asOf, release, mode, draftAsk, showHome, onGoHome, onOpenConversation,
+  onSyncContext, onGoToGovernance, onFeedback,
+}: Props) {
   const [turns, setTurns] = useState<Turn[]>([])
   const [inspector, setInspector] = useState<{ id: string; ref?: string; kind: 'source' | 'trace'; selection?: WorkflowSelection }>()
   const [question, setQuestion] = useState('')
@@ -208,7 +214,8 @@ export function QaWorkbench({ meta, actor, workspace, asOf, release, mode, draft
   const project = meta?.spaces[workspace]?.name ?? workspace
   const context = { actor, workspace, asOf, release, mode }
   const loading = Boolean(pending)
-  const inConversation = inline.length > 0 || pending?.context.actor === actor
+  const hasConversation = inline.length > 0 || pending?.context.actor === actor
+  const inConversation = hasConversation && !showHome
 
   useEffect(() => {
     if (inline.length > 1) {
@@ -231,6 +238,7 @@ export function QaWorkbench({ meta, actor, workspace, asOf, release, mode, draft
     const trimmed = text.trim()
     if (!meta || !trimmed || loading) return
     if (!ctx.asOf) { setError('请先选择要查询的日期。'); return }
+    onOpenConversation()
     setPending({ question: trimmed, context: ctx })
     setPendingEvents([])
     setError('')
@@ -254,6 +262,11 @@ export function QaWorkbench({ meta, actor, workspace, asOf, release, mode, draft
     void ask(item.question, ctx)
   }
 
+  function returnHome() {
+    setInspector(undefined)
+    onGoHome()
+  }
+
   function newConversation() {
     setTurns((items) => items.filter((t) => t.context.actor !== actor))
     setQuestion('')
@@ -261,6 +274,7 @@ export function QaWorkbench({ meta, actor, workspace, asOf, release, mode, draft
     setFeedbackId('')
     setError('')
     setNotice('')
+    returnHome()
     requestAnimationFrame(() => input.current?.focus())
   }
 
@@ -285,7 +299,7 @@ export function QaWorkbench({ meta, actor, workspace, asOf, release, mode, draft
     <div className="ask-composer">
       {error && <p className="notice danger" role="alert">{error}</p>}
       {notice && <p className="notice success" role="status">{notice}</p>}
-      {previous && continuation && (
+      {inConversation && previous && continuation && (
         <div className="follow-up-label">
           <span>接着问「{continuation.question}」</span>
           <button type="button" className="text-link" onClick={() => setPrevious(null)}>取消</button>
@@ -295,7 +309,7 @@ export function QaWorkbench({ meta, actor, workspace, asOf, release, mode, draft
         className="query-field"
         onSubmit={(e) => {
           e.preventDefault()
-          void ask(question, context, continuation?.response.run_id ?? null)
+          void ask(question, context, inConversation ? continuation?.response.run_id ?? null : null)
         }}
       >
         <input
@@ -362,6 +376,9 @@ export function QaWorkbench({ meta, actor, workspace, asOf, release, mode, draft
               <span>
                 当前范围：{project} · {queryDateLabel(asOf)} · {modeNames[mode] ?? mode} · {release ? '快照 ' + release : '最新生效'}
               </span>
+              {hasConversation && (
+                <button type="button" className="text-link" onClick={onOpenConversation}>返回当前对话</button>
+              )}
             </div>
           </div>
 
@@ -421,6 +438,9 @@ export function QaWorkbench({ meta, actor, workspace, asOf, release, mode, draft
           <div className="reading-heading">
             <h1>项目问答</h1>
             <div className="reading-tools">
+              <button type="button" className="button outline" onClick={returnHome}>
+                <ArrowLeft size={16} aria-hidden />返回首页
+              </button>
               {demoMenu}
               <button type="button" className="button outline" onClick={newConversation} disabled={loading}>
                 <Plus size={16} />新对话
@@ -622,7 +642,7 @@ export function QaWorkbench({ meta, actor, workspace, asOf, release, mode, draft
         </>
       )}
 
-      {inspector && inspectedTurn && (
+      {inConversation && inspector && inspectedTurn && (
         <Dialog
           title={inspector.kind === 'trace' ? inspector.selection?.label ?? '回答详情' : '规则依据'}
           onClose={() => setInspector(undefined)}

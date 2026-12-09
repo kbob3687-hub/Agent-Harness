@@ -41,6 +41,7 @@ function App() {
   const [ticketVersion, setTicketVersion] = useState(0)
   const [sectionRequest, setSectionRequest] = useState<{ section: GovernanceSection; key: number }>()
   const [draftAsk, setDraftAsk] = useState<{ id: number; question: string }>()
+  const [showQaHome, setShowQaHome] = useState(false)
   const tickets = ticketState?.actor === actor ? ticketState.items : []
   const workspaceTickets = tickets.filter((ticket) => ticket.space === workspace)
   const ownerFeedbackCount = workspaceTickets.filter((ticket) =>
@@ -96,7 +97,7 @@ function App() {
 
   const navigate = (next: ActiveTab) => {
     if (next === tab) return
-    if (next === 'eval' || tab === 'eval') {
+    if (next === 'eval' || new URLSearchParams(window.location.search).has('tab')) {
       const url = new URL(window.location.href)
       if (next === 'eval') url.searchParams.set('tab', 'eval')
       else if (next === 'governance' && governanceLink) url.searchParams.set('tab', 'governance')
@@ -108,9 +109,15 @@ function App() {
     window.scrollTo(0, 0)
   }
 
+  const goHome = () => {
+    setShowQaHome(true)
+    if (tab === 'qa') window.scrollTo(0, 0)
+    else navigate('qa')
+  }
+
   return (
     <div className="app-shell">
-      <TopBar meta={meta} activeTab={tab} onTabChange={navigate}
+      <TopBar meta={meta} activeTab={tab} onTabChange={navigate} onGoHome={goHome}
         ownerFeedbackCount={ownerFeedbackCount}
         actor={actor} onActorChange={setActor} workspace={workspace} onWorkspaceChange={setWorkspace}
         asOf={asOf} onAsOfChange={setAsOf} release={release} onReleaseChange={setRelease}
@@ -122,6 +129,7 @@ function App() {
         <div hidden={tab !== 'qa'}>
           <QaWorkbench meta={meta} actor={actor} workspace={workspace} asOf={asOf} release={release} mode={mode}
             draftAsk={draftAsk} onFeedback={refreshTickets} onSyncContext={syncContext}
+            showHome={showQaHome} onGoHome={goHome} onOpenConversation={() => setShowQaHome(false)}
             onGoToGovernance={(space) => {
               setWorkspace(space)
               setSectionRequest((prev) => ({ section: 'tickets', key: (prev?.key ?? 0) + 1 }))
