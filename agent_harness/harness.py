@@ -1,6 +1,8 @@
 """Scoped knowledge QA and a local subsidy demonstration."""
 
 from collections import defaultdict
+from contextlib import contextmanager
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 import hashlib
@@ -9,9 +11,11 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+from threading import Lock
 from time import perf_counter
 from uuid import uuid4
 
+from .embeddings import BgeEmbedder
 from .followup import recognize
 from . import hybrid
 from .rule_text import document_sections
@@ -27,6 +31,8 @@ PACKAGE = Path(__file__).resolve().parent
 ROOT = PACKAGE.parent
 PACK = ROOT / "补贴审批仿真包"
 SCHEMA = PACKAGE / "schema.sql"
+SCHEMA_VERSION = 1
+_WAL_LOCK = Lock()
 TZ = timezone(timedelta(hours=8))
 ENGINE = "extractive-v1"
 COMPARE_INTENT = re.compile(
@@ -98,10 +104,45 @@ def instant(text):
     return moment.astimezone(TZ).isoformat(timespec="microseconds")
 
 
+class _PendingWrites:
+    def __init__(self, db, persist):
+        self.db = db
+        self.persist = persist
+        self.nested = None
+
+    def begin(self):
+        if self.nested is None:
+            nested = self.db.in_transaction
+            self.db.execute("SAVEPOINT harness_write" if nested else "BEGIN IMMEDIATE")
+            self.nested = nested
+
+
+@contextmanager
+def write_transaction(db, *, deferred=False, persist=True):
+    """Own just this operation's writes, optionally starting at the first audit or ticket."""
+    writes = _PendingWrites(db, persist)
+    if not deferred:
+        writes.begin()
+    committed = False
+    try:
+        yield writes
+        if writes.nested is not None and writes.persist:
+            db.execute("RELEASE harness_write" if writes.nested else "COMMIT")
+            committed = True
+    finally:
+        if writes.nested is not None and not committed and db.in_transaction:
+            if writes.nested:
+                db.execute("ROLLBACK TO harness_write")
+                db.execute("RELEASE harness_write")
+            else:
+                db.execute("ROLLBACK")
+
+
 class Trace:
-    def __init__(self, actor, operation, request, *, on_event=None):
+    def __init__(self, actor, operation, request, *, on_event=None, writes=None):
         self.start = perf_counter()
         self.on_event = on_event
+        self._writes = writes
         self.data = dict(
             run_id=uuid4().hex,
             started_at=timestamp(),
@@ -124,9 +165,15 @@ class Trace:
         if self.on_event is not None:
             self.on_event(event)
 
+    def begin_write(self):
+        # A managed online ask opens one transaction at its first audit or ticket write.
+        if self._writes is not None:
+            self._writes.begin()
+
     def finish(self, db, **result):
         self.log("finish", status=result["status"])
         self.data["result"] = result
+        self.begin_write()
         db.execute(
             "INSERT INTO runs VALUES(?,?,?,?)",
             (
@@ -139,71 +186,114 @@ class Trace:
         return self.data
 
 
+def _file_version(path):
+    stat = path.stat()
+    return path, stat.st_mtime_ns, stat.st_size, stat.st_ctime_ns
+
+
+@lru_cache(maxsize=16)
+def _pack_metadata(manifest_version, media_version, project_versions):
+    raw = manifest_version[0].read_bytes()
+    manifest = json.loads(raw)
+    base_hash = manifest_hash = sha(raw)
+    media_ids = []
+    if media_version:
+        media_raw = media_version[0].read_bytes()
+        media = json.loads(media_raw)
+        media_ids = [doc["id"] for doc in media]
+        base_ids = {doc["id"] for doc in manifest["documents"]}
+        if (len(set(media_ids)) != len(media_ids) or base_ids.intersection(media_ids)
+                or any(doc["release"] != "R0" or doc["source_type"] not in ("minutes", "chat", "case")
+                       for doc in media)):
+            raise ValueError("多信源清单只能向 R0 追加独立的参考材料")
+        manifest["documents"].extend(media)
+        manifest["releases"]["R0"]["documents"].extend(media_ids)
+        manifest_hash = sha(raw + b"\x00" + media_raw)
+    for path, *_ in project_versions:
+        projects = json.loads(path.read_text("utf-8-sig"))
+        manifest["spaces"].update(projects.get("spaces", {}))
+        manifest["actors"].update(projects.get("actors", {}))
+        for actor, spaces in projects.get("memberships", {}).items():
+            members = manifest["actors"][actor]["member"]
+            members[:] = list(dict.fromkeys([*members, *spaces]))
+        for role in manifest["actors"].values():
+            named = set(role.get("member", ())) | set(role.get("owner", ()))
+            if named - manifest["spaces"].keys():
+                raise ValueError(f"项目配置中的成员或负责人引用了未注册的项目：{path}")
+    return manifest, manifest_hash, base_hash, media_ids
+
+
 class Harness:
     def __init__(self, db, pack=None, model=None, embedder=None):
         pack = Path(pack or os.environ.get("AGENT_HARNESS_PACK") or PACK)
         self.db, self.pack = db, pack
         self.model = model
         self.embedder = embedder
-        db.row_factory = sqlite3.Row
-        db.executescript(SCHEMA.read_text("utf-8"))
-        self._migrate_tickets()
-        self._migrate_feishu_tables()
-        raw = (pack / "config/manifest.json").read_bytes()
-        self.manifest_hash = sha(raw)
-        self.m = json.loads(raw)
-        self.subsidy_demo = pack.resolve() == PACK.resolve() or self.m.get("demo_adapter") == "subsidy"
-        media_path = pack / "config/source_media.json"
-        media_ids = []
-        base_hash = self.manifest_hash
-        if media_path.is_file():
-            media_raw = media_path.read_bytes()
-            media = json.loads(media_raw)
-            media_ids = [doc["id"] for doc in media]
-            base_ids = {doc["id"] for doc in self.m["documents"]}
-            if (len(set(media_ids)) != len(media_ids) or base_ids.intersection(media_ids)
-                    or any(doc["release"] != "R0" or doc["source_type"] not in ("minutes", "chat", "case")
-                           for doc in media)):
-                raise ValueError("多信源清单只能向 R0 追加独立的参考材料")
-            self.m["documents"].extend(media)
-            self.m["releases"]["R0"]["documents"].extend(media_ids)
-            self.manifest_hash = sha(raw + b"\x00" + media_raw)
+        config = pack.resolve() / "config"
+        media = config / "source_media.json"
+        projects = config / "feishu_projects.json"
+        project_versions = [_file_version(projects)] if projects.is_file() else []
+        if pack == PACK and (site_projects := os.getenv("AGENT_HARNESS_PROJECT_CONFIG")):
+            project_versions.append(_file_version(Path(site_projects).resolve()))
+        manifest, self.manifest_hash, base_hash, media_ids = _pack_metadata(
+            _file_version(config / "manifest.json"), _file_version(media) if media.is_file() else None,
+            tuple(project_versions),
+        )
+        self.m = deepcopy(manifest)
+        self.subsidy_demo = pack.resolve() == PACK or self.m.get("demo_adapter") == "subsidy"
         self.known_manifest_hashes = {self.manifest_hash, base_hash}
-        self.docs = {d["id"]: d for d in self.m["documents"]}
+        self.docs = {doc["id"]: doc for doc in self.m["documents"]}
+        self._initialize_database()
         if media_ids:
             self._add_media_sources(base_hash, media_ids)
-        projects_path = pack / "config/feishu_projects.json"
-        if projects_path.is_file():
-            self._load_projects(projects_path)
-        if pack == PACK and (site_projects := os.getenv("AGENT_HARNESS_PROJECT_CONFIG")):
-            self._load_projects(Path(site_projects))
-        if self.subsidy_demo:
-            self._backfill_print_limits()
-        with self.db:
-            hybrid.index_windows(self.db, TZ, instant)
 
-    def _load_projects(self, path):
-        projects = json.loads(path.read_text("utf-8-sig"))
-        self.m["spaces"].update(projects.get("spaces", {}))
-        self.m["actors"].update(projects.get("actors", {}))
-        for actor, spaces in projects.get("memberships", {}).items():
-            members = self.m["actors"][actor]["member"]
-            members[:] = list(dict.fromkeys([*members, *spaces]))
-        for role in self.m["actors"].values():
-            unknown = set(role.get("member", ())) | set(role.get("owner", ()))
-            if unknown - self.m["spaces"].keys():
-                raise ValueError(f"项目配置中的成员或负责人引用了未注册的项目：{path}")
+    def _initialize_database(self):
+        db = self.db
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA busy_timeout=10000")
+        needs_migration = db.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION
+        if db.in_transaction:
+            # SQLite silently ignores attempts to enable foreign keys inside a transaction.
+            if not db.execute("PRAGMA foreign_keys").fetchone()[0]:
+                raise sqlite3.OperationalError("Enable foreign_keys before starting a Harness transaction")
+            if needs_migration:
+                raise sqlite3.OperationalError("Initialize the Harness schema before starting a transaction")
+        else:
+            db.execute("PRAGMA foreign_keys=ON")
+            mode = db.execute("PRAGMA journal_mode").fetchone()[0]
+            if mode != "wal" and db.execute("PRAGMA database_list").fetchone()["file"]:
+                with _WAL_LOCK:
+                    db.execute("PRAGMA journal_mode=WAL").fetchone()
+            db.execute("PRAGMA synchronous=NORMAL")
+            if (db.execute("PRAGMA temp_store").fetchone()[0] != 2
+                    and not db.execute("SELECT 1 FROM sqlite_temp_master LIMIT 1").fetchone()):
+                db.execute("PRAGMA temp_store=MEMORY")
+        if needs_migration:
+            # executescript can implicitly commit a preceding BEGIN in legacy mode.
+            # Keep BEGIN inside the script and finish it explicitly in every mode.
+            try:
+                db.executescript("BEGIN IMMEDIATE;\n" + SCHEMA.read_text("utf-8"))
+                self._migrate_tickets()
+                self._migrate_feishu_tables()
+                if self.subsidy_demo:
+                    self._backfill_print_limits()
+                hybrid.index_windows(db, TZ, instant)
+                db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+                db.execute("COMMIT")
+            except BaseException:
+                if db.in_transaction:
+                    db.execute("ROLLBACK")
+                raise
 
     def _add_media_sources(self, base_hash, media_ids):
         """Add the sample references to a database built from this exact base manifest."""
-        exists = "SELECT seq FROM releases WHERE name='R0' AND manifest_sha=?"
-        if not self.db.execute(exists, (base_hash,)).fetchone():
+        exists = """SELECT seq FROM releases WHERE name='R0' AND manifest_sha=?
+                    AND NOT EXISTS (SELECT 1 FROM releases WHERE manifest_sha=?)"""
+        hashes = (base_hash, self.manifest_hash)
+        if not self.db.execute(exists, hashes).fetchone():
             return
-        with self.db:
-            self.db.execute("BEGIN IMMEDIATE")
-            base = self.db.execute(exists, (base_hash,)).fetchone()
-            if not base or self.db.execute("SELECT 1 FROM releases WHERE manifest_sha=? LIMIT 1",
-                                           (self.manifest_hash,)).fetchone():
+        with write_transaction(self.db):
+            if not self.db.execute(exists, hashes).fetchone():
                 return
             seq = self.db.execute("SELECT max(seq) FROM releases").fetchone()[0] + 1
             release = f"M{seq}"
@@ -247,39 +337,42 @@ class Harness:
         return trace.finish(self.db, **history(self, actor, workspace, start, end, document))
 
     def doc_title(self, doc):
-        if doc in self.docs:
-            return self.docs[doc]["title"]
-        if source := self.db.execute(
-            "SELECT title FROM feishu_source_versions WHERE indexed_doc=?", (doc,)
-        ).fetchone():
-            return source["title"]
-        if doc.startswith("RB") and doc[2:].isdigit():
-            row = self.db.execute("SELECT source FROM raw_candidates WHERE id=?", (int(doc[2:]),)).fetchone()
-            if row:
-                return f"回退恢复 · {row['source']}"
-        row = self.db.execute(
-            "SELECT r.source FROM raw_candidates r JOIN chunks c ON c.ref=r.published_ref WHERE c.doc=?",
-            (doc,),
-        ).fetchone()
-        return row["source"] if row else doc
+        return self.doc_titles([doc])[doc]
+
+    def doc_titles(self, doc_ids):
+        titles = {doc: self.docs[doc]["title"] if doc in self.docs else doc
+                  for doc in doc_ids}
+        remaining = [doc for doc in titles if doc not in self.docs]
+        if remaining:
+            rows = self.db.execute(
+                """SELECT ids.value, coalesce(f.title, '回退恢复 · ' || rb.source,
+                       (SELECT r.source FROM chunks c JOIN raw_candidates r ON r.published_ref=c.ref
+                        WHERE c.doc=ids.value ORDER BY c.id LIMIT 1), ids.value)
+                   FROM json_each(?) ids
+                   LEFT JOIN feishu_source_versions f ON f.indexed_doc=ids.value
+                   LEFT JOIN raw_candidates rb ON ids.value GLOB 'RB[0-9]*'
+                     AND substr(ids.value,3) NOT GLOB '*[^0-9]*'
+                     AND rb.id=CAST(substr(ids.value,3) AS INTEGER)""",
+                (encode(remaining),),
+            )
+            titles.update(rows)
+        return titles
 
     def _migrate_tickets(self):
         if self.db.execute(
             "SELECT 1 FROM sqlite_master WHERE type='index' AND name='open_ticket_by_kind'"
         ).fetchone():
             return
-        with self.db:
-            self.db.execute("BEGIN IMMEDIATE")
-            if not any(
-                row["name"] == "kind"
-                for row in self.db.execute("PRAGMA table_info(tickets)")
-            ):
-                self.db.execute(
-                    "ALTER TABLE tickets ADD COLUMN kind TEXT NOT NULL DEFAULT 'change_request'"
-                )
-            self.db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS open_ticket_by_kind
-                ON tickets(space,family,kind,proposal) WHERE status='open'""")
-            self.db.execute("DROP INDEX IF EXISTS open_proposal")
+        if not any(
+            row["name"] == "kind"
+            for row in self.db.execute("PRAGMA table_info(tickets)")
+        ):
+            self.db.execute(
+                "ALTER TABLE tickets ADD COLUMN kind TEXT NOT NULL DEFAULT 'change_request'"
+            )
+        self.db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS open_ticket_by_kind
+            ON tickets(space,family,kind,proposal) WHERE status='open'""")
+        self.db.execute("DROP INDEX IF EXISTS open_proposal")
 
     def _migrate_feishu_tables(self):
         bot_cols = {
@@ -298,12 +391,8 @@ class Harness:
         ):
             if col not in fb_cols:
                 statements.append(sql)
-        if not statements:
-            return
-        with self.db:
-            self.db.execute("BEGIN IMMEDIATE")
-            for sql in statements:
-                self.db.execute(sql)
+        for sql in statements:
+            self.db.execute(sql)
 
     def _release(self, name=None):
         row = (
@@ -349,20 +438,18 @@ class Harness:
                AND r.manifest_sha=? AND d.id IN (SELECT value FROM json_each(?)) ORDER BY c.id""",
             (self.manifest_hash, encode(list(self.docs))),
         ).fetchall()
-        if rows:
-            with self.db:
-                for row in rows:
-                    fields = self._signed_amount(
-                        row["ref"],
-                        "print",
-                        row["space"],
-                        row["recorded_on"],
-                        row["body"],
-                    )
-                    self.db.execute(
-                        "UPDATE chunks SET amount=?,starts=?,replaces=? WHERE ref=?",
-                        (*fields, row["ref"]),
-                    )
+        for row in rows:
+            fields = self._signed_amount(
+                row["ref"],
+                "print",
+                row["space"],
+                row["recorded_on"],
+                row["body"],
+            )
+            self.db.execute(
+                "UPDATE chunks SET amount=?,starts=?,replaces=? WHERE ref=?",
+                (*fields, row["ref"]),
+            )
 
     def _load(self, name, ids, trace):
         self.db.execute(
@@ -541,10 +628,27 @@ class Harness:
             params += (encode(list(group_refs)),)
         return clause, params
 
-    def _rank(self, query, clause, params, limit=10):
+    @contextmanager
+    def _read_snapshot(self):
+        """Read every project's candidates at one commit, preserving caller transactions."""
+        if self.db.in_transaction:
+            yield
+            return
+        self.db.execute("BEGIN")
+        try:
+            yield
+        finally:
+            if self.db.in_transaction:
+                self.db.execute("ROLLBACK")
+
+    def _rank(self, query, clause, params, limit=10, *, candidate_refs=None):
         expression = " OR ".join('"' + term + '"' for term in tokens(query))
         if not expression:
             return []
+        if candidate_refs is not None:
+            # A grant between retrieval channels must not expand this request's candidate set.
+            clause += " AND c.ref IN (SELECT value FROM json_each(?))"
+            params = (*params, encode(list(candidate_refs)))
         return self.db.execute(
             """SELECT c.ref,c.body,d.space,d.source_type,d.recorded_on,bm25(search) AS score
                FROM search JOIN chunks c ON c.id=search.rowid JOIN docs d ON c.doc=d.id"""
@@ -619,7 +723,7 @@ class Harness:
             )
         if RECEIPT_EXCEPTION.search(question):
             ticket, owner, decision = self._ticket(
-                project, family, "supplement", "核实回执缺失时的补交或替代凭证要求"
+                trace, project, family, "supplement", "核实回执缺失时的补交或替代凭证要求"
             )
             trace.log(
                 "supplement_ticket", ticket=ticket, owner=owner, decision=decision,
@@ -694,9 +798,10 @@ class Harness:
                 }
         return None
 
-    def _ticket(self, space, family, kind, proposal):
+    def _ticket(self, trace, space, family, kind, proposal):
         owner = self.m["spaces"][space]["owner"]
         args = (space, family, kind, proposal)
+        trace.begin_write()
         inserted = self.db.execute(
             """INSERT INTO tickets(space,family,kind,proposal,owner) VALUES(?,?,?,?,?)
                ON CONFLICT(space,family,kind,proposal) WHERE status='open' DO NOTHING
@@ -749,7 +854,7 @@ class Harness:
             return trace.finish(
                 self.db, status="ticket_closed", ticket=existing["id"], owner=existing["owner"]
             )
-        ticket_id, owner, action = self._ticket(space, family, "outdated", " / ".join(refs))
+        ticket_id, owner, action = self._ticket(trace, space, family, "outdated", " / ".join(refs))
         self.db.executemany(
             "INSERT OR IGNORE INTO ticket_evidence(ticket,ref) VALUES(?,?)",
             [(ticket_id, ref) for ref in refs],
@@ -796,27 +901,44 @@ class Harness:
                 release=release,
             )
 
-    def _baseline_retrieve(self, trace, query, clause, params, k, *, log=True):
-        """Retrieve baseline chunks without rule-window, authority, or conflict filtering."""
+    def vector_scores(self, embedder, query, rows):
+        titles = self.doc_titles(row["doc"] for row in rows)
+        texts = [f"{titles[row['doc']]}\n{row['body']}" for row in rows]
+        if isinstance(embedder, BgeEmbedder):
+            return embedder.scores(query, texts, db=self.db)
+        return embedder.scores(query, texts)
+
+    def _baseline_retrieve(self, trace, query, actor, release_seq, projects, k):
+        pools = []
+        limit = k if self.embedder is None else max(10, k * 2)
+        with self._read_snapshot():
+            for project in projects:
+                clause, params = self._readable(actor, release_seq, project)
+                rows = []
+                if self.embedder is not None:
+                    rows = self.db.execute(
+                        """SELECT c.ref,c.doc,c.body,d.space,d.source_type,d.recorded_on
+                           FROM chunks c JOIN docs d ON c.doc=d.id""" + clause + " ORDER BY c.ref",
+                        params,
+                    ).fetchall()
+                keyword = self._rank(query, clause, params, limit=limit)
+                pools.append((keyword, rows))
+        return [self._baseline_rank(trace, query, keyword, rows, k, log=len(projects) == 1)
+                for keyword, rows in pools]
+
+    def _baseline_rank(self, trace, query, keyword, rows, k, *, log):
+        """Rank captured baseline chunks without rule-window, authority, or conflict filtering."""
         if self.embedder is None:
-            ranked = self._rank(query, clause, params, limit=k)
             method = "FTS5/BM25"
             candidates = [
                 dict(ref=row["ref"], space=row["space"], score=row["score"])
-                for row in ranked
+                for row in keyword
             ]
             if log:
                 trace.log("retrieve", method=method, top_k=k, candidates=candidates)
-            return ranked, method, {row["ref"]: row["score"] for row in ranked}
+            return keyword, method, {row["ref"]: row["score"] for row in keyword}
 
         method = "FTS5/BM25+BGE/cosine+RRF"
-        rows = self.db.execute(
-            """SELECT c.ref,c.doc,c.body,d.space,d.source_type,d.recorded_on
-               FROM chunks c JOIN docs d ON c.doc=d.id"""
-            + clause
-            + " ORDER BY c.ref",
-            params,
-        ).fetchall()
         if not rows:
             if log:
                 trace.log(
@@ -829,10 +951,8 @@ class Harness:
             return [], method, {}
 
         by_ref = {row["ref"]: row for row in rows}
-        bm25_rows = self._rank(query, clause, params, limit=max(10, k * 2))
-        bm25_channel = [(row["ref"], row["score"]) for row in bm25_rows]
-        texts = [f"{self.doc_title(row['doc'])}\n{row['body']}" for row in rows]
-        scores = self.embedder.scores(query, texts)
+        bm25_channel = [(row["ref"], row["score"]) for row in keyword]
+        scores = self.vector_scores(self.embedder, query, rows)
         vec_channel = sorted(
             zip(by_ref, scores, strict=True), key=lambda item: (-item[1], item[0])
         )[: max(12, k * 2)]
@@ -881,10 +1001,7 @@ class Harness:
             )
             evidence = [self._evidence(row) for row in ranked]
         elif mode == "flat_rag":
-            clause, params = self._readable(actor, snap["seq"], None)
-            ranked, _, _ = self._baseline_retrieve(
-                trace, query, clause, params, top_k or 10
-            )
+            ranked, _, _ = self._baseline_retrieve(trace, query, actor, snap["seq"], [None], top_k or 10)[0]
             evidence = [self._evidence(row) for row in ranked]
         elif mode == "scoped_rag":
             projects, scope_status = self._scope_projects(
@@ -909,20 +1026,16 @@ class Harness:
                     citations=[],
                 )
             k = top_k or 10
+            per_k = k if len(projects) == 1 else max(2, k // len(projects))
+            pools = self._baseline_retrieve(trace, query, actor, snap["seq"], projects, per_k)
             if len(projects) == 1:
-                clause, params = self._readable(actor, snap["seq"], projects[0])
-                ranked, _, _ = self._baseline_retrieve(trace, query, clause, params, k)
+                ranked, _, _ = pools[0]
                 context["resolved_project"] = self.m["spaces"][projects[0]]["name"]
             else:
-                per_k = max(2, k // len(projects))
                 per_hits = []
                 all_scores = {}
                 method = "FTS5/BM25"
-                for proj in projects:
-                    clause, params = self._readable(actor, snap["seq"], proj)
-                    hits, method, scores = self._baseline_retrieve(
-                        trace, query, clause, params, per_k, log=False
-                    )
+                for hits, method, scores in pools:
                     per_hits.append(hits)
                     for ref, val in scores.items():
                         all_scores.setdefault(ref, val)
@@ -972,8 +1085,6 @@ class Harness:
             context["bare_no_evidence"] = True
             trace.log("retrieval_skipped", reason="bare_model")
 
-        # All data for the chosen release is in memory before the remote call.
-        self.db.commit()
         output, problem = self.model.generate(trace, context, evidence)
         if problem in ("invalid_json", "invalid_fields", "incomplete_response"):
             trace.log("model_validation", decision="rejected", reason=problem)
@@ -1020,6 +1131,7 @@ class Harness:
         group_refs=None,
         on_trace=None,
         top_k=None,
+        _writes=None,
     ):
         from .feishu import SOURCE_LOOKUP, answer_history, is_history_question
 
@@ -1032,7 +1144,7 @@ class Harness:
         ):
             trace = Trace(
                 actor, "ask", dict(question=question, workspace=workspace, as_of=as_of, mode=mode),
-                on_event=on_trace,
+                on_event=on_trace, writes=_writes,
             )
             trace.log("feishu_history_lookup")
             return trace.finish(self.db, **answer_history(self, actor, workspace, question, as_of))
@@ -1052,6 +1164,7 @@ class Harness:
             "ask",
             request_data,
             on_event=on_trace,
+            writes=_writes,
         )
         context = {
             "question": question,
@@ -1280,7 +1393,7 @@ class Harness:
             refs = [row["ref"] for row in winners]
             proposal = f"核实{special}适用的{LABELS[family]}规则"
             ticket, owner, decision = self._ticket(
-                project, family, "supplement", proposal
+                tr, project, family, "supplement", proposal
             )
             leads = [
                 row["ref"]
@@ -1317,7 +1430,7 @@ class Harness:
         if len({row["amount"] for row in project_rules}) > 1:
             refs = [row["ref"] for row in project_rules]
             ticket, owner, decision = self._ticket(
-                project, family, "confirm", "同级条款冲突 " + " / ".join(refs)
+                tr, project, family, "confirm", "同级条款冲突 " + " / ".join(refs)
             )
             self.db.executemany(
                 "INSERT OR IGNORE INTO ticket_evidence(ticket,ref) VALUES(?,?)",
@@ -1410,7 +1523,7 @@ class Harness:
         if not proposal:
             raise ValueError("请提供修改建议")
         ticket_id, owner, action = self._ticket(
-            space, family, "change_request", proposal
+            tr, space, family, "change_request", proposal
         )
         feedback_id = self.db.execute(
             "INSERT INTO feedback(run_id,ticket) VALUES(?,?)", (run_id, ticket_id)
@@ -1477,8 +1590,11 @@ class Harness:
 
 
 def execute(db, h, command, **params):
-    # The write lock covers deduplication, snapshot activation and trace persistence.
-    with db:
-        baseline = command == "ask" and params.get("mode") in ("bare", "rag", "flat_rag", "scoped_rag")
-        db.execute("BEGIN" if baseline else "BEGIN IMMEDIATE")
+    online = command == "ask" and params.get("mode") in {
+        "auto", "tool_agent", "hybrid", "harness", "scoped_bm25", "bare", "rag", "flat_rag", "scoped_rag",
+    }
+    if online and not db.in_transaction:
+        with write_transaction(db, deferred=True) as writes:
+            return h.ask(**params, _writes=writes)
+    with write_transaction(db):
         return getattr(h, command)(**params)

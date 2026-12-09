@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime, timedelta
 import hashlib
@@ -121,7 +122,8 @@ DEMO_PRESETS = [
 ]
 
 _EMBEDDER: BgeEmbedder | None = None
-_INIT_LOCK = Lock()
+_EMBEDDER_LOCK = Lock()
+_COMPARE_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="eval-compare")
 MODES = {
     "template", "subsidy_demo", "auto", "tool_agent", "hybrid", "harness",
     "scoped_bm25", "scoped_rag", "flat_rag", "rag", "bare",
@@ -130,27 +132,26 @@ MODES = {
 
 def _get_embedder() -> BgeEmbedder:
     global _EMBEDDER
-    if _EMBEDDER is None:
-        _EMBEDDER = BgeEmbedder()
-    return _EMBEDDER
+    with _EMBEDDER_LOCK:
+        if _EMBEDDER is None:
+            _EMBEDDER = BgeEmbedder()
+        return _EMBEDDER
 
 
 def _ensure_db() -> sqlite3.Connection:
-    with _INIT_LOCK:
-        db = sqlite3.connect(DB_PATH, timeout=10)
-        try:
-            db.execute("CREATE TABLE IF NOT EXISTS web_raw_sources ("
-                       "space TEXT NOT NULL, digest TEXT NOT NULL, content TEXT NOT NULL, "
-                       "PRIMARY KEY(space, digest))")
-            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='releases'").fetchone():
-                h = Harness(db)
-                execute(db, h, "ingest")
-            elif not db.execute("SELECT 1 FROM releases LIMIT 1").fetchone():
-                execute(db, Harness(db), "ingest")
-            return db
-        except Exception:
-            db.close()
-            raise
+    db = sqlite3.connect(DB_PATH, timeout=10)
+    try:
+        if (not db.execute("SELECT 1 FROM sqlite_master WHERE name='releases'").fetchone()
+                or not db.execute("SELECT 1 FROM releases LIMIT 1").fetchone()):
+            h = Harness(db)
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                if not db.execute("SELECT 1 FROM releases LIMIT 1").fetchone():
+                    h.ingest()
+        return db
+    except Exception:
+        db.close()
+        raise
 
 
 def _resolve_api_key(header_key: str | None) -> str | None:
@@ -211,25 +212,24 @@ def _enrich_citations(
 ) -> list[dict[str, Any]]:
     if not refs:
         return []
-    seen = set()
     items = []
     scope, params = h._readable(actor, h._release(release)["seq"], project)
-    for ref in refs:
-        if ref in seen:
-            continue
-        seen.add(ref)
-        row = db.execute(
-            """SELECT c.ref, c.doc, c.family, c.body, c.amount, coalesce(w.starts,c.starts) AS starts,
-                      coalesce(w.replaces,c.replaces) AS replaces,
-                      d.space, d.source_type, d.visibility, d.recorded_on, d.digest,
-                      w.ends
-               FROM chunks c
-               JOIN docs d ON d.id = c.doc
-               LEFT JOIN rule_windows w ON w.ref = c.ref
-               """ + scope + " AND c.ref = ?",
-            (*params, ref),
-        ).fetchone()
-        if not row:
+    rows = db.execute(
+        """SELECT c.ref, c.doc, c.family, c.body, c.amount, coalesce(w.starts,c.starts) AS starts,
+                  coalesce(w.replaces,c.replaces) AS replaces,
+                  d.space, d.source_type, d.visibility, d.recorded_on, d.digest,
+                  w.ends
+           FROM chunks c
+           JOIN docs d ON d.id = c.doc
+           LEFT JOIN rule_windows w ON w.ref = c.ref
+           """ + scope + " AND c.ref IN (SELECT value FROM json_each(?))",
+        (*params, encode(refs)),
+    ).fetchall()
+    titles = h.doc_titles(row["doc"] for row in rows)
+    by_ref = {row["ref"]: row for row in rows}
+    for ref in dict.fromkeys(refs):
+        row = by_ref.get(ref)
+        if row is None:
             continue
         raw_row = db.execute(
             "SELECT id, source, digest, start_offset, end_offset, quote, approved_by FROM raw_candidates WHERE published_ref=?",
@@ -246,7 +246,7 @@ def _enrich_citations(
             {
                 "ref": row["ref"],
                 "doc": row["doc"],
-                "title": h.doc_title(row["doc"]),
+                "title": titles[row["doc"]],
                 "space": row["space"],
                 "space_name": h.m["spaces"].get(row["space"], {}).get("name", row["space"]),
                 "family": row["family"],
@@ -671,8 +671,9 @@ def get_tickets(actor: str = "dual"):
             if row["kind"] != "outdated" and len(visible) != len(refs):
                 continue
             if row["kind"] == "outdated":
+                titles = h.doc_titles(entry["doc"] for entry in ev_rows if entry["ref"] in visible)
                 evidence = [
-                    {"ref": entry["ref"], "title": h.doc_title(entry["doc"]), "body": entry["body"]}
+                    {"ref": entry["ref"], "title": titles[entry["doc"]], "body": entry["body"]}
                     for entry in ev_rows if entry["ref"] in visible
                 ]
                 reports = db.execute(
@@ -763,6 +764,7 @@ def _knowledge_items(
         and row["source_type"] in {"sop", "policy"}
         and (row["win_starts"] or row["starts"] or "") <= at
     }
+    titles = h.doc_titles(row["doc"] for row in readable)
     items = []
     for row in readable:
         starts = row["win_starts"] or row["starts"]
@@ -784,7 +786,7 @@ def _knowledge_items(
                 **dict(row),
                 **source_authority(row["source_type"]),
                 "replaces": row["replaces"] if row["replaces"] in readable_refs else None,
-                "title": h.doc_title(row["doc"]),
+                "title": titles[row["doc"]],
                 "space_name": h.m["spaces"].get(row["space"], {}).get("name", row["space"]),
                 "state": state,
             }
@@ -1158,8 +1160,7 @@ def get_eval_archive(archive_id: str):
 
 @app.post("/api/eval/compare")
 def post_eval_compare(req: CompareRequest, x_deepseek_key: str | None = Header(default=None)):
-    comparisons = []
-    for mode in dict.fromkeys(req.modes):
+    def compare(mode):
         try:
             run = post_ask(AskRequest(
                 actor=req.actor,
@@ -1169,10 +1170,14 @@ def post_eval_compare(req: CompareRequest, x_deepseek_key: str | None = Header(d
                 release=req.release,
                 mode=mode,
             ), x_deepseek_key)
-            comparisons.append({"mode": mode, **run})
+            return {"mode": mode, **run}
         except HTTPException as exc:
-            comparisons.append({"mode": mode, "error": exc.detail})
-    return {"comparisons": comparisons}
+            return {"mode": mode, "error": exc.detail}
+        except Exception:
+            logging.getLogger(__name__).exception("Evaluation failed for mode %r", mode)
+            return {"mode": mode, "error": "问答执行失败，请查看后端日志。"}
+
+    return {"comparisons": list(_COMPARE_POOL.map(compare, dict.fromkeys(req.modes)))}
 
 
 if FRONTEND_DIST.exists():

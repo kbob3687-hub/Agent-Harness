@@ -141,3 +141,17 @@ CREATE TABLE IF NOT EXISTS feishu_feedback(
   owner_attempts INTEGER NOT NULL DEFAULT 0,
   UNIQUE(message_id,reporter,correction,evidence)
 );
+
+CREATE TABLE IF NOT EXISTS chunk_embeddings(
+  model_name TEXT NOT NULL, text_sha256 TEXT NOT NULL, vector BLOB NOT NULL,
+  PRIMARY KEY(model_name,text_sha256)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS web_raw_sources(
+  space TEXT NOT NULL, digest TEXT NOT NULL, content TEXT NOT NULL,
+  PRIMARY KEY(space,digest)
+);
+CREATE INDEX IF NOT EXISTS rule_windows_by_predecessor ON rule_windows(replaces);
+CREATE INDEX IF NOT EXISTS chunks_by_doc_family ON chunks(doc,family);
+CREATE INDEX IF NOT EXISTS docs_by_space_release_type ON docs(space,release_seq,source_type);
+CREATE INDEX IF NOT EXISTS raw_candidates_by_published_ref ON raw_candidates(published_ref);
+CREATE INDEX IF NOT EXISTS runs_by_operation ON runs(operation);

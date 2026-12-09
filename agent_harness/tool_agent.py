@@ -14,7 +14,7 @@ FEEDBACK_REQUEST = re.compile(
     r"请(?:帮我)?(?:登记|提交|创建)(?:一张|一个)?(?:补证|反馈|待办|工单)"
 )
 TOOL_PROMPT = """
-初始线索和 search_docs 只给摘录。要引用条款，先用 read_clause_context 打开正文。
+initial_clues 和 search_docs 只给摘录。evidence 中的条款已提供正文，可直接引用。其他条款需先用 read_clause_context 打开正文。
 优先打开与问题最相关的条款。发现签发单、其他编号或明确转引时，循线打开原文。
 决定性原文已经足以答题时，直接作答并只引用已读正文。只看过摘要的索引无需列为引用。
 只有找不到关键证据时才换词调用 supplement_search，同一查询不重复。缺的是用户条件时就提问。
@@ -87,26 +87,9 @@ class ToolCallingChatModel(GroundedChatModel):
             if isinstance(tools_enabled, str):
                 config["tool_choice"] = {"type": "function", "function": {"name": tools_enabled}}
                 config["parallel_tool_calls"] = False
-        trace.data["model_calls"] += 1
-        trace.log(
-            "model_input",
-            attempt=trace.data["model_calls"],
-            config=config,
-            messages=list(messages),
-            evidence_ids=sorted(evidence_ids),
-        )
         started = perf_counter()
-        try:
-            completion = self.client.chat.completions.create(
-                messages=messages, **config
-            )
-        except self.api_error_type as error:
-            trace.log(
-                "model_error",
-                error=type(error).__name__,
-                http_status=getattr(error, "status_code", None),
-                duration_ms=round((perf_counter() - started) * 1000, 3),
-            )
+        completion, error = self.request_completion(messages, config, trace=trace, evidence_ids=sorted(evidence_ids))
+        if error:
             return None, [], "provider_error"
         choice = next(iter(completion.choices), None)
         calls = (
@@ -153,36 +136,39 @@ class ToolCallingChatModel(GroundedChatModel):
         return output, [], None
 
 
-def run(harness, trace, context, found, rows, search, lineage, finish, group_search=False, top_k=None):
+def run(harness, trace, context, found, rows, search, lineage, finish, group_search=False, top_k=None, first_evidence=()):
     legacy_group = group_search and getattr(harness.model, "structured_claims", False) is not True
     by_ref = {row["ref"]: row for row in rows}
-    read = {}
+    read = {item["ref"]: by_ref[item["ref"]] for item in first_evidence}
     proposed = None
     clue_limit = top_k or 5
 
     def clues(matches):
+        matches = matches[:clue_limit]
+        titles = harness.doc_titles(row["doc"] for row in matches)
         return [
             dict(
                 ref=row["ref"],
-                title=harness.doc_title(row["doc"]),
+                title=titles[row["doc"]],
                 snippet=row["body"][:96],
                 source_type=row["source_type"],
                 space=row["space"],
                 **source_authority(row["source_type"]),
             )
-            for row in matches[:clue_limit]
+            for row in matches
         ]
 
     initial = clues(found)
-    seen = {item["ref"] for item in initial}
+    payload = {**context, "initial_clues": initial}
+    if first_evidence:
+        payload["evidence"] = first_evidence
+    seen = read.keys() | {item["ref"] for item in initial}
     queries = {" ".join(context["question"].split()).casefold()}
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT + TOOL_PROMPT},
         {
             "role": "user",
-            "content": json.dumps(
-                {**context, "initial_clues": initial}, ensure_ascii=False
-            ),
+            "content": json.dumps(payload, ensure_ascii=False),
         },
     ]
     calls_used = 0
@@ -190,7 +176,7 @@ def run(harness, trace, context, found, rows, search, lineage, finish, group_sea
     feedback_reminded = False
     reason = "request_budget_exhausted"
     project_search_pending = group_search and not found or legacy_group and not any(
-        relevant_clause(context["question"], row["body"]) for row in found[:clue_limit]
+        relevant_clause(context["question"], row["body"]) for row in (*found[:clue_limit], *read.values())
     )
     must_supplement = False
     supplemented = False

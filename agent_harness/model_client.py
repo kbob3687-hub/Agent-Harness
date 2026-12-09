@@ -1,8 +1,14 @@
 """Chat Completions adapter for the model-backed comparison."""
 
+import atexit
+from collections import OrderedDict
+from dataclasses import dataclass
+from hashlib import sha256
 import json
+import logging
 import os
-from time import perf_counter
+from threading import Condition, Lock
+from time import perf_counter, sleep
 
 BASE_URL = "https://api.deepseek.com"
 DEFAULT_MODEL = "deepseek-flash"
@@ -26,10 +32,55 @@ SYSTEM_PROMPT = """你是内部知识问答助手。按提问指定的项目和�
 citations 是证据 ID 列表。"""
 
 
+@dataclass
+class _ClientEntry:
+    client: object
+    users: int = 0
+
+
+_POOL = OrderedDict()
+_POOL_LOCK = Lock()
+_INITIALIZING = {}
+_MAX_CLIENTS = 16
+
+
+def _acquire_client(pool_key, key, factory):
+    with _POOL_LOCK:
+        while pool_key in _INITIALIZING:
+            _INITIALIZING[pool_key].wait()
+        entry = _POOL.get(pool_key)
+        if entry is not None:
+            _POOL.move_to_end(pool_key)
+            entry.users += 1
+            return entry.client
+        ready = _INITIALIZING[pool_key] = Condition(_POOL_LOCK)
+
+    try:
+        client = factory(base_url=pool_key[0], api_key=key, timeout=25.0, max_retries=0)
+        with _POOL_LOCK:
+            _POOL[pool_key] = _ClientEntry(client, users=1)
+        return client
+    finally:
+        with _POOL_LOCK:
+            del _INITIALIZING[pool_key]
+            ready.notify_all()
+
+
+@atexit.register
+def _close_pool():
+    with _POOL_LOCK:
+        entries = list(_POOL.values())
+        _POOL.clear()
+    for entry in entries:
+        entry.client.close()
+
+
 class ChatModel:
     def __init__(self, client, api_error_type, model):
         self.client = client
         self.api_error_type = api_error_type
+        self._pool_key = None
+        self._network_errors = (ConnectionError, TimeoutError)
         self.config = {
             "model": model,
             "temperature": 0,
@@ -44,16 +95,66 @@ class ChatModel:
         if not key:
             raise ValueError("请通过 DEEPSEEK_API_KEY 提供 DeepSeek API 凭据")
         try:
-            from openai import APIError, OpenAI
+            from openai import APIConnectionError, APIError, OpenAI
         except ImportError:
             raise ValueError(
                 "请先安装模型依赖：python -m pip install -r requirements.txt"
             ) from None
-        client = OpenAI(base_url=BASE_URL, api_key=key, timeout=25.0, max_retries=0)
-        return cls(client, APIError, os.environ.get("DEEPSEEK_MODEL", DEFAULT_MODEL))
+        model = os.environ.get("DEEPSEEK_MODEL", DEFAULT_MODEL)
+        pool_key = (BASE_URL, sha256(key.encode()).digest(), model)
+        adapter = cls(_acquire_client(pool_key, key, OpenAI), APIError, model)
+        adapter._pool_key = pool_key
+        adapter._network_errors += (APIConnectionError,)
+        return adapter
 
     def close(self):
-        self.client.close()
+        to_close = []
+        with _POOL_LOCK:
+            if self.client is None:
+                return
+            if self._pool_key is None:
+                to_close.append(self.client)
+            else:
+                _POOL[self._pool_key].users -= 1
+                if len(_POOL) > _MAX_CLIENTS:
+                    for key, entry in list(_POOL.items()):
+                        if not entry.users:
+                            del _POOL[key]
+                            to_close.append(entry.client)
+                            if len(_POOL) <= _MAX_CLIENTS:
+                                break
+            self.client = None
+        for client in to_close:
+            client.close()
+
+    def request_completion(self, messages, config, *, trace=None, evidence_ids=(), **metadata):
+        """Return the SDK response or the terminal error type after bounded retries."""
+        started = perf_counter()
+        for attempt in range(3):
+            if trace is not None:
+                trace.data["model_calls"] += 1
+                trace.log(
+                    "model_input", attempt=trace.data["model_calls"], config=config,
+                    messages=list(messages), evidence_ids=evidence_ids, **metadata,
+                )
+            try:
+                return self.client.chat.completions.create(messages=messages, **config), None
+            except (self.api_error_type, *self._network_errors) as error:
+                status = getattr(error, "status_code", None)
+                transient = (isinstance(error, self._network_errors) if status is None
+                             else status in (408, 429) or 500 <= status < 600)
+                details = dict(error=type(error).__name__, http_status=status, **metadata)
+                if not transient or attempt == 2:
+                    if trace is not None:
+                        trace.log("model_error", **details, duration_ms=round((perf_counter() - started) * 1000, 3))
+                    return None, type(error).__name__
+                delay = 0.1 * (attempt + 1)
+                details.update(retry=attempt + 1, backoff_ms=round(delay * 1000))
+                if trace is None:
+                    logging.getLogger(__name__).info("model_retry %s", details)
+                else:
+                    trace.log("model_retry", **details)
+                sleep(delay)
 
     def generate(self, trace, context, evidence, correction=None):
         payload = {**context, "evidence": evidence}
@@ -64,26 +165,11 @@ class ChatModel:
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
         ]
-        trace.data["model_calls"] += 1
-        trace.log(
-            "model_input",
-            attempt=trace.data["model_calls"],
-            config=self.config,
-            messages=messages,
-            evidence_ids=[item["ref"] for item in evidence],
-        )
         started = perf_counter()
-        try:
-            completion = self.client.chat.completions.create(
-                messages=messages, **self.config
-            )
-        except self.api_error_type as error:
-            trace.log(
-                "model_error",
-                error=type(error).__name__,
-                http_status=getattr(error, "status_code", None),
-                duration_ms=round((perf_counter() - started) * 1000, 3),
-            )
+        completion, error = self.request_completion(
+            messages, self.config, trace=trace, evidence_ids=[item["ref"] for item in evidence],
+        )
+        if error:
             return None, "provider_error"
         choice = next(iter(completion.choices), None)
         content = choice.message.content if choice else None

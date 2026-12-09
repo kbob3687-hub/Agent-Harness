@@ -65,6 +65,10 @@ def _decode(content):
         return json.loads(normalized), True
 
 
+class ClaimReviewUnavailable(Exception):
+    """The provider failed after exhausting the claim review's request budget."""
+
+
 class GroundedChatModel(ChatModel):
     structured_claims = True
 
@@ -106,32 +110,15 @@ class GroundedChatModel(ChatModel):
             {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
         ]
         refs = sorted({item["ref"] for item in (*claims, *alternatives)})
-        assessment, _ = self._request_json(trace, messages, self.config, refs, "claim_review")
+        assessment, problem = self._request_json(trace, messages, self.config, refs, "claim_review")
+        if problem == "provider_error":
+            raise ClaimReviewUnavailable
         return assessment
 
     def _request_json(self, trace, messages, config, evidence_ids, task):
-        trace.data["model_calls"] += 1
-        trace.log(
-            "model_input",
-            attempt=trace.data["model_calls"],
-            config=config,
-            messages=messages,
-            evidence_ids=evidence_ids,
-            task=task,
-        )
         started = perf_counter()
-        try:
-            completion = self.client.chat.completions.create(
-                messages=messages, **config
-            )
-        except self.api_error_type as error:
-            trace.log(
-                "model_error",
-                error=type(error).__name__,
-                task=task,
-                http_status=getattr(error, "status_code", None),
-                duration_ms=round((perf_counter() - started) * 1000, 3),
-            )
+        completion, error = self.request_completion(messages, config, trace=trace, evidence_ids=evidence_ids, task=task)
+        if error:
             return None, "provider_error"
         choice = next(iter(completion.choices), None)
         content = choice.message.content if choice else None

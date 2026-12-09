@@ -49,19 +49,13 @@ class ExtractionModel(ChatModel):
         started = perf_counter()
         evidence = {"allowed_projects": projects, "source_text": text}
         config = {**self.config, "max_tokens": 1800}
-        try:
-            response = self.client.chat.completions.create(
-                messages=[
-                    {"role": "system", "content": self.prompt},
-                    {
-                        "role": "user",
-                        "content": json.dumps(evidence, ensure_ascii=False),
-                    },
-                ],
-                **config,
-            )
-        except self.api_error_type as error:
-            return None, {"model": config["model"], "error": type(error).__name__}
+        messages = [
+            {"role": "system", "content": self.prompt},
+            {"role": "user", "content": json.dumps(evidence, ensure_ascii=False)},
+        ]
+        response, error = self.request_completion(messages, config, task="extraction")
+        if error:
+            return None, {"model": config["model"], "error": error}
         choice = next(iter(response.choices), None)
         usage = response.usage.model_dump(exclude_none=True) if response.usage else None
         info = dict(

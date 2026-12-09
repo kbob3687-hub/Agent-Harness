@@ -305,12 +305,9 @@ def verify_evidence(h, row):
                     ),
                 },
             ]
-            try:
-                completion = model.client.chat.completions.create(
-                    **model.config, messages=messages
-                )
-            except model.api_error_type as exc:
-                logging.warning("反馈依据核验请求失败：%s", type(exc).__name__)
+            completion, error = model.request_completion(messages, model.config, task="feedback_verification")
+            if error:
+                logging.warning("反馈依据核验请求失败：%s", error)
                 return {
                     "status": "unverified",
                     "text": "模型请求失败，请核对原始依据。",

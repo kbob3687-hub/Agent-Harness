@@ -1,10 +1,11 @@
 """Exercise the default route with deterministic fast and tool responses."""
 
 from contextlib import closing
+import json
 import sqlite3
 import unittest
 
-from agent_harness.harness import Harness, execute
+from agent_harness.harness import Harness, encode, execute
 from tests.test_tool_agent import FakeModel, call
 
 
@@ -41,7 +42,7 @@ class AutoRouteTests(unittest.TestCase):
         with closing(sqlite3.connect(":memory:")) as db:
             harness = Harness(db, model=model, embedder=Embeddings())
             execute(db, harness, "ingest")
-            return execute(
+            trace = execute(
                 db,
                 harness,
                 "ask",
@@ -52,6 +53,9 @@ class AutoRouteTests(unittest.TestCase):
                 release="R0",
                 mode="auto",
             )
+            saved = db.execute("SELECT data FROM runs WHERE id=?", (trace["run_id"],)).fetchone()
+            self.assertEqual(saved["data"], encode(trace))
+            return trace
 
     def test_verified_answer_stops_on_first_request(self):
         model = Model(reply())
@@ -105,6 +109,44 @@ class AutoRouteTests(unittest.TestCase):
         )
         self.assertEqual(model.fast_calls, 1)
         self.assertEqual(trace["result"]["citations"], ["Q01#venue"])
+
+    def test_handoff_uses_only_full_evidence_sent_to_first_pass(self):
+        class HandoffModel(Model):
+            def generate(self, trace, context, evidence):
+                self.first_evidence = evidence
+                return super().generate(trace, context, evidence)
+
+            def next_turn(self, trace, messages, evidence_ids, tools_enabled):
+                self.payload = json.loads(messages[1]["content"])
+                return super().next_turn(trace, messages, evidence_ids, tools_enabled)
+
+        model = HandoffModel(reply("need_evidence"), reply())
+        trace = self.ask(model)
+        self.assertEqual(model.payload["evidence"], model.first_evidence)
+        refs = {item["ref"] for item in model.first_evidence}
+        self.assertIn("Q01#venue", refs)
+        self.assertNotIn("Q07#audit", refs)
+        self.assertFalse(any(ref.startswith("Y") for ref in refs))
+        self.assertEqual(trace["result"]["citations"], ["Q01#venue"])
+        self.assertFalse(any(event["step"] == "tool_step" for event in trace["events"]))
+
+    def test_handoff_rejects_protected_citation_and_invented_quote(self):
+        for ref, quote in (("Q07#audit", "运营主管"), ("Q01#venue", "虚构人员")):
+            with self.subTest(ref=ref):
+                invalid = dict(reply(), topic_ref=ref, citations=[ref], quotes=[dict(ref=ref, quote=quote)])
+                model = Model(reply("need_evidence"), *([invalid] * 4))
+                trace = self.ask(model)
+                self.assertEqual(trace["result"]["status"], "need_evidence")
+                self.assertEqual(trace["result"]["citations"], [])
+
+    def test_provider_failure_does_not_start_another_retry_loop(self):
+        class FailedModel(Model):
+            def generate(self, trace, context, evidence):
+                return None, "provider_error"
+
+        trace = self.ask(FailedModel(None))
+        self.assertEqual(trace["result"]["model_status"], "provider_error")
+        self.assertEqual(trace["result"]["status"], "need_evidence")
 
     def test_no_fast_request_when_project_is_denied(self):
         model = Model(reply())

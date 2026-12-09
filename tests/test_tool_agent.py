@@ -26,6 +26,29 @@ class FakeModel:
 
 
 class ToolAgentTests(unittest.TestCase):
+    def test_failed_audit_insert_rolls_back_ticket_and_evidence_in_autocommit(self):
+        model = FakeModel(
+            [call("1", "read_clause_context", ref="Q01#venue")],
+            [call("2", "submit_feedback", ref="Q01#venue")],
+            {"status": "need_evidence", "topic_ref": "Q01#venue", "answer": "缺少专项依据。",
+             "citations": ["Q01#venue"], "quotes": [{"ref": "Q01#venue", "quote": "运营主管"}]},
+        )
+        with closing(sqlite3.connect(":memory:", autocommit=True)) as db:
+            harness = Harness(db, model=model)
+            execute(db, harness, "ingest")
+            db.execute("""CREATE TEMP TRIGGER fail_audit BEFORE INSERT ON runs
+                          WHEN NEW.operation='ask' AND EXISTS (
+                              SELECT 1 FROM tickets t JOIN ticket_evidence e ON t.id=e.ticket
+                              WHERE t.kind='supplement' AND e.ref='Q01#venue')
+                          BEGIN SELECT RAISE(ABORT, 'audit insert failed'); END""")
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "audit insert failed"):
+                execute(db, harness, "ask", actor="q_reader", workspace="qinghe", question="青禾场地可退押金找谁批？",
+                        as_of="2026-11-22T10:00:00+08:00", mode="tool_agent")
+            self.assertFalse(db.in_transaction)
+            self.assertIsNone(db.execute("SELECT id FROM tickets").fetchone())
+            self.assertIsNone(db.execute("SELECT ref FROM ticket_evidence").fetchone())
+            self.assertIsNone(db.execute("SELECT id FROM runs WHERE operation='ask'").fetchone())
+
     def run_case(self, model, action, question="青禾场地可退押金找谁批？"):
         with closing(sqlite3.connect(":memory:")) as db:
             harness = Harness(db, model=model)

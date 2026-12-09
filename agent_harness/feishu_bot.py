@@ -22,7 +22,7 @@ from .feishu import (
 )
 from .feishu_group_sources import discover, source_settings
 from .feishu_rules import pending_rules
-from .harness import Harness, TZ, encode, instant, tokens
+from .harness import Harness, TZ, encode, instant, tokens, write_transaction
 from .source_authority import source_authority
 from .tool_agent import ToolCallingChatModel, relevant_clause
 
@@ -409,10 +409,38 @@ def group_answer(h, question, *, continue_from=None):
                                  continue_from=continue_from)
 
 
+def _group_citation_sources(h, refs, project, release, visible):
+    scope, params = h._readable(group_actor(), h._release(release)["seq"], project, group_refs=visible)
+    rows = {row["ref"]: row for row in h.db.execute(
+        """SELECT c.ref,d.id,d.space,d.source_type,c.body,
+                  coalesce(w.starts,c.starts,d.recorded_on) AS starts,w.ends
+           FROM chunks c JOIN docs d ON d.id=c.doc LEFT JOIN rule_windows w ON w.ref=c.ref"""
+        + scope + " AND c.ref IN (SELECT value FROM json_each(?))", (*params, encode(refs)),
+    )}
+    if len(rows) != len(refs):
+        return []
+    doc_titles = h.doc_titles(row["id"] for ref, row in rows.items() if visible[ref][1] is None)
+    sources = []
+    for ref in refs:
+        row = rows[ref]
+        _, origin = visible[ref]
+        url = None
+        if origin == "feedback":
+            title = "用户反馈 · 负责人核准"
+        elif origin == "discussion":
+            title = "群聊讨论 · 负责人核准"
+        elif origin is None:
+            title = doc_titles[row["id"]]
+        else:
+            title, url = origin["title"], origin["url"]
+        sources.append((row, title, url))
+    return sources
+
+
 def _group_project_answer(h, question, as_of, project, label, visible, shared_documents, *, continue_from=None):
     unavailable = dict(answer=UNAVAILABLE, as_of=as_of, citations=[], pending=[])
     db = h.db
-    try:
+    with write_transaction(db, deferred=not db.in_transaction, persist=False) as writes:
         current_question, case_question = _case_question(question)
         if case_question:
             case_query = question if re.search(r"这[项类种]|该项|上述|同类|此类", case_question) else case_question
@@ -432,7 +460,7 @@ def _group_project_answer(h, question, as_of, project, label, visible, shared_do
 
         fallback = dict(unavailable, answer=with_cases(UNAVAILABLE))
         if SOURCE_LOOKUP.match(question):
-            trace = h.ask(group_actor(), project, question, as_of, mode="template", group_refs=visible)
+            trace = h.ask(group_actor(), project, question, as_of, mode="template", group_refs=visible, _writes=writes)
         elif h.model is None:
             key = os.getenv("FEISHU_GROUP_API_KEY", "").strip() or os.getenv("DEEPSEEK_API_KEY", "").strip()
             if not key:
@@ -440,11 +468,13 @@ def _group_project_answer(h, question, as_of, project, label, visible, shared_do
             with closing(ToolCallingChatModel.connect(key)) as model:
                 h.model = model
                 try:
-                    trace = h.ask(group_actor(), project, question, as_of, mode="auto", group_refs=visible, continue_from=continue_from)
+                    trace = h.ask(group_actor(), project, question, as_of, mode="auto", group_refs=visible,
+                                  continue_from=continue_from, _writes=writes)
                 finally:
                     h.model = None
         else:
-            trace = h.ask(group_actor(), project, question, as_of, mode="auto", group_refs=visible, continue_from=continue_from)
+            trace = h.ask(group_actor(), project, question, as_of, mode="auto", group_refs=visible,
+                          continue_from=continue_from, _writes=writes)
         result = trace["result"]
         reference_lookup = False
         if result.get("status") == "need_evidence" and not SOURCE_LOOKUP.match(question):
@@ -456,42 +486,27 @@ def _group_project_answer(h, question, as_of, project, label, visible, shared_do
             snapshots = {ref: visible[ref] for ref, kind in sources.items() if kind == "feishu_baseline"}
             if snapshots and not {"sop", "policy"}.intersection(sources.values()):
                 reference = h.ask(group_actor(), project, "查原文：" + question, as_of,
-                                  mode="template", group_refs=snapshots)["result"]
+                                  mode="template", group_refs=snapshots, _writes=writes)["result"]
                 if reference.get("status") == "answer":
                     result, reference_lookup = reference, True
         refs = list(dict.fromkeys(ref for key in ("citations", "advisory_citations", "decisive_citations")
                                   for ref in (result.get(key) or [])))
         status = result.get("status")
-        if result.get("space") == project and status == "conflict":
-            db.commit()
-            conflict_clauses, titles = [], {}
-            for ref in refs:
-                row = db.execute(
-                    """SELECT d.id,c.body,d.source_type
-                       FROM chunks c JOIN docs d ON d.id=c.doc
-                       WHERE c.ref=?""",
-                    (ref,),
-                ).fetchone()
-                if not row:
-                    continue
-                origin = visible.get(ref, (None, None))[1]
-                title = (
-                    "用户反馈 · 负责人核准" if origin == "feedback"
-                    else "群聊讨论 · 负责人核准" if origin == "discussion"
-                    else origin["title"] if origin is not None
-                    else h.doc_title(row["id"])
-                )
-                url = origin["url"] if origin is not None and origin not in ("feedback", "discussion") else None
-                titles[ref] = title
-                conflict_clauses.append(dict(
-                    title=title, url=url, body=row["body"], **source_authority(row["source_type"]),
-                ))
-            conflict_answer = INTERNAL_REF.sub(
-                lambda match: titles.get(match[0], "相关条款"), result["answer"]
-            )
+        if result.get("space") != project or status not in ("answer", "clarify", "need_evidence", "conflict"):
+            return fallback
+        if status in ("answer", "conflict"):
+            sources = _group_citation_sources(h, refs, project, result.get("release"), visible)
+            if not sources:
+                return fallback
+            titles = {row["ref"]: title for row, title, _ in sources}
+            answer = INTERNAL_REF.sub(lambda match: titles.get(match[0], "相关条款"), result["answer"])
+        if status == "conflict":
+            writes.persist = True
+            conflict_clauses = [dict(title=title, url=url, body=row["body"], **source_authority(row["source_type"]))
+                                for row, title, url in sources]
             return dict(
                 unavailable,
-                answer=with_cases(conflict_answer),
+                answer=with_cases(answer),
                 workspace=project,
                 project=label,
                 ticket=result["ticket"],
@@ -499,8 +514,6 @@ def _group_project_answer(h, question, as_of, project, label, visible, shared_do
                 conflict_clauses=conflict_clauses,
                 clarification={"workspace": project, "conflict_run": trace["run_id"]},
             )
-        if result.get("space") != project or status not in ("answer", "clarify", "need_evidence"):
-            return fallback
         reference_only = result.get("reference_only", False)
         drafts = [] if reference_only or result.get("purposes") and "requirement" not in result["purposes"] else [
             d for d in pending_rules(db, project, result.get("family"), question.replace(label, " "), shared_documents)
@@ -517,32 +530,13 @@ def _group_project_answer(h, question, as_of, project, label, visible, shared_do
                 response.update(answer=with_cases("没有查到已生效的对应规则。"), pending=drafts,
                                 change_id=drafts[0]["change_id"])
             return response
-        if not refs:
-            return fallback
         citations, change_ids = [], []
-        titles, share_keys, feedback_refs = {}, {}, set()
-        scope, params = h._readable(group_actor(), h._release(result.get("release"))["seq"],
-                                    project, group_refs=visible)
-        for ref in refs:
-            row = db.execute(
-                """SELECT d.id,d.space,d.source_type,d.visibility,c.body,
-                          coalesce(w.starts,c.starts,d.recorded_on) AS starts,w.ends
-                   FROM chunks c JOIN docs d ON d.id=c.doc LEFT JOIN rule_windows w ON w.ref=c.ref
-                   """ + scope + " AND c.ref=?", (*params, ref),
-            ).fetchone()
-            if not row:
-                return fallback
+        share_keys, feedback_refs = {}, set()
+        for row, title, url in sources:
+            ref = row["ref"]
             share_keys[ref], origin = visible[ref]
-            title, url = h.doc_title(row["id"]), None
-            if origin == "feedback":
-                title = "用户反馈 · 负责人核准"
-            elif origin == "discussion":
-                title = "群聊讨论 · 负责人核准"
-            elif origin is not None:
-                title, url = origin["title"], origin["url"]
-                if "change_id" in origin.keys():
-                    change_ids.append(origin["change_id"])
-            titles[ref] = title
+            if origin is not None and origin not in ("feedback", "discussion") and "change_id" in origin.keys():
+                change_ids.append(origin["change_id"])
             if not reference_only and row["space"] == project:
                 feedback_refs.add(ref)
             paragraph = None
@@ -561,7 +555,6 @@ def _group_project_answer(h, question, as_of, project, label, visible, shared_do
             citations.append(dict(title=title, url=url, body=row["body"], starts=row["starts"],
                                   ends=row["ends"], paragraph=paragraph,
                                   **source_authority(row["source_type"])))
-        answer = INTERNAL_REF.sub(lambda match: titles.get(match[0], "相关条款"), result["answer"])
         if reference_lookup:
             answer = "当前缺少已核准的适用规则。以下原文供核对适用对象和生效日期。\n\n" + answer
         if drafts:
@@ -574,9 +567,6 @@ def _group_project_answer(h, question, as_of, project, label, visible, shared_do
                     as_of=as_of, citations=citations, pending=drafts, change_id=change_id,
                     feedback=feedback, tool_rounds=tool_rounds, project=label, workspace=project,
                     reference_only=reference_only, historical_cases=unavailable.get("historical_cases", []))
-    finally:
-        # Ordinary group answers do not persist internal traces or supplement proposals.
-        db.rollback()
 
 
 def group_demo_answer(h, question):

@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 from agent_harness.grounded_model import GroundedChatModel, REVIEW_PROMPT
 from agent_harness.hybrid import _retrieve
 from agent_harness.harness import Harness, execute
+from agent_harness.tool_agent import ToolCallingChatModel
 
 
 AT = "2026-11-30T10:00:00+08:00"
@@ -149,6 +150,45 @@ class EvidencePurposeTests(unittest.TestCase):
                 self.assertTrue(any(e.get("reason") == reason for e in run["events"]))
                 self.assertTrue(any(e.get("task") == "claim_review" for e in run["events"]))
 
+    def test_terminal_review_failure_stops_fast_and_tool_routes(self):
+        class ProviderError(Exception):
+            def __init__(self, status):
+                self.status_code = status
+
+        question = "歧管压力复测的进展如何？"
+        claim = output(["fact"], "fact", "A3#progress", "歧管已完成压力复测。")
+        self.h.embedder = SimpleNamespace(name="fixture", scores=lambda q, bodies: [0.] * len(bodies))
+        for mode, handoff in (("scoped_bm25", False), ("auto", False), ("auto", True)):
+            for status, attempts in ((401, 1), (503, 3)):
+                with self.subTest(mode=mode, handoff=handoff, status=status):
+                    calls = []
+
+                    def complete(*, messages, **config):
+                        if messages[0]["content"] == REVIEW_PROMPT:
+                            calls.append("review")
+                            raise ProviderError(status)
+                        reply = claim
+                        if handoff and not calls:
+                            reply = dict(status="need_evidence", answer="待核实", citations=[])
+                        calls.append("answer")
+                        message = SimpleNamespace(content=json.dumps(reply), tool_calls=[])
+                        return SimpleNamespace(id="test", model="test", usage=None,
+                                               choices=[SimpleNamespace(message=message, finish_reason="stop")])
+
+                    client = Mock()
+                    client.chat.completions.create.side_effect = complete
+                    model = ToolCallingChatModel(client, ProviderError, "test")
+                    with patch("agent_harness.model_client.sleep"):
+                        run = self.ask(model, question, mode=mode)
+                    self.assertEqual(calls, ["answer"] * (1 + handoff) + ["review"] * attempts)
+                    self.assertEqual(run["result"]["status"], "need_evidence")
+                    self.assertEqual(run["result"]["model_status"], "provider_error")
+                    self.assertEqual(run["result"]["citations"], [])
+                    self.assertNotIn("压力复测", run["result"]["answer"])
+                    if handoff:
+                        self.assertTrue(any(e["step"] == "agent_stop" and e["reason"] == "provider_error"
+                                            for e in run["events"]))
+
     def test_independent_review_checks_other_active_rules_and_fails_closed(self):
         a, b = "A1#handover", "A2#handover"
         alternative = "领用记录完成后方可转交歧管。"
@@ -287,11 +327,24 @@ class EvidencePurposeTests(unittest.TestCase):
             id="A8", path="A8.md", title="项目审查", space="north", source_type="minutes",
             recorded_on="2026-11-29", visibility="space_member", release="R0",
         )]), "utf-8")
+        self.db.execute("INSERT INTO readers VALUES('A1','pending_reader')")
+        with patch.object(Harness, "_load_documents", side_effect=ValueError("media load failed")):
+            with self.assertRaisesRegex(ValueError, "media load failed"):
+                Harness(self.db, pack)
+        self.assertTrue(self.db.in_transaction)
+        self.assertIsNotNone(self.db.execute("SELECT 1 FROM readers WHERE actor='pending_reader'").fetchone())
+        self.assertEqual(dict(self.h._release()), original)
         fresh = Harness(self.db, pack)
+        self.assertTrue(self.db.in_transaction)
         self.assertEqual(dict(fresh._release("R0")), original)
         self.assertNotEqual(fresh._release()["name"], "R0")
         ref_seq = self.db.execute("SELECT release_seq FROM docs WHERE id='A8'").fetchone()[0]
         self.assertGreater(ref_seq, original["seq"])
+        self.db.rollback()
+        self.assertIsNone(self.db.execute("SELECT 1 FROM readers WHERE actor='pending_reader'").fetchone())
+        self.assertEqual(dict(fresh._release()), original)
+        self.assertNotEqual(Harness(self.db, pack)._release()["name"], "R0")
+        self.assertFalse(self.db.in_transaction)
 
     def test_retired_middle_replacement_keeps_predecessor_suppressed(self):
         from agent_harness.hybrid import _pool

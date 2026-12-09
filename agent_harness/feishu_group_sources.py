@@ -5,6 +5,7 @@ import os
 from urllib.parse import urlsplit
 
 from .feishu import FeishuClient, FeishuError, TOKEN, _index_baseline, _record_snapshot, _save_blocks, document_id
+from .harness import write_transaction
 
 
 def _folder_documents(client, folder_url, names):
@@ -78,8 +79,7 @@ def discover(h, folder_url="", *, document_urls=(), workspaces=None, unavailable
                 continue
         if (bound is None or bound["indexed_revision"] is None or revision > bound["revision"]
                 or (bound["source_type"] == "feishu_baseline" and bound["indexed_revision"] < bound["revision"])):
-            with h.db:
-                h.db.execute("BEGIN IMMEDIATE")
+            with write_transaction(h.db):
                 if bound is None:
                     inserted = h.db.execute(
                         """INSERT INTO feishu_documents VALUES(?,?,?,?,?,?)

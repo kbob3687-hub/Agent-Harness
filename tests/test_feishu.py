@@ -33,6 +33,7 @@ from agent_harness.feishu_feedback import (
     send_owner_feedback_cards, verify_evidence,
 )
 from agent_harness.harness import Harness, execute, instant, tokens
+from agent_harness.model_client import ChatModel
 
 
 URL = "https://demo.feishu.cn/docx/qinghe_doc"
@@ -504,6 +505,34 @@ class FeishuFlowTests(unittest.TestCase):
                 reply = group_answer(self.harness, "今天每场物料能报多少")
                 self.assertIn("青禾还是松果", reply["answer"])
 
+    def test_group_citations_use_origin_and_batch_remaining_titles_in_citation_order(self):
+        origin_ref = self.db.execute(
+            """SELECT c.ref FROM chunks c JOIN feishu_source_versions v ON v.indexed_doc=c.doc
+               WHERE v.document='qinghe_doc' AND c.body=?""", (BEFORE,),
+        ).fetchone()[0]
+        refs = ["Q02#meal", origin_ref, "Q01#venue"]
+        trace = {"result": dict(status="answer", space="qinghe", citations=refs, answer="请参阅原文。"), "events": []}
+        batches = []
+        resolve = self.harness.doc_titles
+
+        def titles(doc_ids):
+            batch = list(doc_ids)
+            batches.append(batch)
+            return resolve(batch)
+
+        with (patch.dict("os.environ", {"FEISHU_GROUP_SHARED_DOCS": "Q01,Q02,docx:qinghe_doc"}),
+              patch.object(self.harness, "ask", return_value=trace),
+              patch.object(self.harness, "doc_titles", side_effect=titles)):
+            result = group_answer(self.harness, "青禾现场物料采购要求？")
+            self.assertEqual(len(batches), 1)
+            self.assertCountEqual(batches[0], ["Q01", "Q02"])
+            self.assertEqual([(c["title"], c["url"]) for c in result["citations"]],
+                             [(self.harness.docs["Q02"]["title"], None), ("青禾补贴通知", URL),
+                              (self.harness.docs["Q01"]["title"], None)])
+            refs.append("Y01#print")
+            self.assertEqual(group_answer(self.harness, "青禾现场物料采购要求？")["citations"], [])
+            self.assertEqual(len(batches), 1)
+
     def test_explicit_group_comparison_uses_project_evidence_and_shared_advisory(self):
         from unittest.mock import Mock
 
@@ -875,13 +904,14 @@ class FeishuFlowTests(unittest.TestCase):
         from types import SimpleNamespace
         from unittest.mock import Mock
 
-        model = Mock(config={}, api_error_type=RuntimeError)
-        completion = model.client.chat.completions.create.return_value
+        client = Mock()
+        completion = client.chat.completions.create.return_value
         row = {"space": "qinghe", "question": QUESTION, "correction": "改成 400 元/场",
                "evidence": "青禾补贴通知第 2 段"}
         with patch.dict("os.environ", {
             "DEEPSEEK_API_KEY": "mock-model", "FEISHU_GROUP_SHARED_DOCS": "docx:qinghe_doc",
-        }), patch("agent_harness.feishu_feedback.ChatModel.connect", return_value=model):
+        }), patch("agent_harness.feishu_feedback.ChatModel.connect",
+                  side_effect=lambda: ChatModel(client, RuntimeError, "test-model")):
             completion.choices = [SimpleNamespace(message=SimpleNamespace(content=json.dumps(
                 {"status": "supported", "quote": BEFORE}
             )))]
@@ -891,6 +921,33 @@ class FeishuFlowTests(unittest.TestCase):
                 self.db.execute("UPDATE feishu_blocks SET body=? WHERE block_id='kit'", (replacement,))
             completion.choices[0].message.content = json.dumps({"status": "supported", "quote": replacement})
             self.assertEqual(verify_evidence(self.harness, row), {"status": "supported", "text": replacement})
+
+    def test_feedback_verifier_retries_timeout_and_stops_on_bad_request(self):
+        from unittest.mock import Mock
+
+        class ProviderError(Exception):
+            def __init__(self, status):
+                self.status_code = status
+
+        row = {"space": "qinghe", "question": QUESTION, "correction": "上限是 300 元/场",
+               "evidence": "青禾补贴通知第 2 段"}
+        for status, attempts in ((408, 2), (400, 1)):
+            client = Mock()
+            completion = Mock()
+            completion.choices = [Mock()]
+            completion.choices[0].message.content = json.dumps({"status": "supported", "quote": BEFORE})
+            client.chat.completions.create.side_effect = [ProviderError(status), completion]
+            with (self.subTest(status=status), patch.dict("os.environ", {
+                "DEEPSEEK_API_KEY": "mock-model", "FEISHU_GROUP_SHARED_DOCS": "docx:qinghe_doc",
+            }), patch.object(ChatModel, "connect", return_value=ChatModel(client, ProviderError, "test-model")),
+                  patch("agent_harness.model_client.sleep") as backoff):
+                result = verify_evidence(self.harness, row)
+                self.assertEqual(client.chat.completions.create.call_count, attempts)
+                self.assertEqual(backoff.call_count, attempts - 1)
+                if status == 408:
+                    self.assertEqual(result, {"status": "supported", "text": BEFORE})
+                else:
+                    self.assertEqual(result, {"status": "unverified", "text": "模型请求失败，请核对原始依据。"})
 
     def test_group_feedback_review_replays_question_and_notifies_reporter(self):
         from unittest.mock import Mock
@@ -1305,7 +1362,8 @@ class FeishuFlowTests(unittest.TestCase):
             client.reply_card.assert_called_once()
             client.delete_reaction.assert_not_called()
 
-    def test_conflict_card_layout_and_citation_excerpt_truncation(self):
+    @staticmethod
+    def _conflict_model():
         from unittest.mock import Mock
 
         conflict_payload = dict(
@@ -1319,7 +1377,92 @@ class FeishuFlowTests(unittest.TestCase):
         conflict_model.structured_claims = True
         conflict_model.generate.return_value = (conflict_payload, None)
         conflict_model.next_turn.return_value = (conflict_payload, [], None)
-        self.harness.model = conflict_model
+        return conflict_model
+
+    def test_group_answer_transaction_owns_only_validated_conflict_writes(self):
+        question = "云帆城区自提印刷加急取件按多少报？"
+        for options in ({"autocommit": True}, {"isolation_level": None}, {}):
+            for nested in (False, True):
+                with (self.subTest(options=options, nested=nested),
+                      closing(sqlite3.connect(":memory:", **options)) as db,
+                      patch.dict("os.environ", {"FEISHU_GROUP_PROJECTS": "yunfan",
+                                                "FEISHU_GROUP_SHARED_DOCS": "Y01,Y05"})):
+                    h = Harness(db, model=self._conflict_model())
+                    execute(db, h, "ingest")
+                    if nested:
+                        db.execute("BEGIN")
+                        db.execute("INSERT INTO readers VALUES ('Y01','caller')")
+                    with patch.dict("os.environ", {"FEISHU_GROUP_PROJECTS": "qinghe",
+                                                   "FEISHU_GROUP_SHARED_DOCS": "Q01"}):
+                        h.model = GroupModel()
+                        ordinary = group_answer(h, "青禾普通场次的现场物料每场上限多少？")
+                        self.assertEqual(ordinary["amount"], 300)
+                        self.assertIsNone(db.execute("SELECT 1 FROM runs WHERE operation='ask'").fetchone())
+                        self.assertEqual(db.in_transaction, nested)
+
+                    h.model = self._conflict_model()
+                    db.execute("""CREATE TEMP TRIGGER fail_ask BEFORE INSERT ON runs
+                                  WHEN NEW.operation='ask' AND (SELECT count(*) FROM ticket_evidence)=2
+                                  BEGIN SELECT RAISE(ABORT, 'failed conflict audit'); END""")
+                    with self.assertRaisesRegex(sqlite3.IntegrityError, "failed conflict audit"):
+                        group_answer(h, question)
+                    for table in ("tickets", "ticket_evidence"):
+                        self.assertIsNone(db.execute(f"SELECT 1 FROM {table}").fetchone())
+                    self.assertIsNone(db.execute("SELECT 1 FROM runs WHERE operation='ask'").fetchone())
+                    self.assertEqual(db.in_transaction, nested)
+                    db.execute("DROP TRIGGER fail_ask")
+                    conflict = group_answer(h, question)
+                    self.assertEqual(db.execute("SELECT id FROM tickets").fetchone()[0], conflict["ticket"])
+                    self.assertEqual(db.execute("SELECT count(*) FROM ticket_evidence").fetchone()[0], 2)
+                    self.assertEqual(db.execute("SELECT id FROM runs WHERE operation='ask'").fetchone()[0],
+                                     conflict["clarification"]["conflict_run"])
+                    self.assertEqual(db.in_transaction, nested)
+                    if nested:
+                        self.assertIsNotNone(db.execute("SELECT 1 FROM readers WHERE actor='caller'").fetchone())
+                        db.execute("ROLLBACK")
+                        self.assertIsNone(db.execute("SELECT 1 FROM tickets").fetchone())
+                        self.assertIsNone(db.execute("SELECT 1 FROM runs WHERE operation='ask'").fetchone())
+
+    def test_group_discovery_preserves_caller_writes_and_commits_owned_conflict(self):
+        question = "云帆城区自提印刷加急取件按多少报？"
+        source = "yunfan_notes"
+        with (patch.dict("os.environ", {"FEISHU_GROUP_SHARED_DOCS": "Y01,Y05", "FEISHU_GROUP_SOURCE_DOCS": "",
+                                        "FEISHU_GROUP_SOURCE_FOLDER": "https://demo.feishu.cn/drive/folder/team"}),
+              patch("agent_harness.feishu_group_sources.FeishuClient") as make_client):
+            client = make_client.return_value
+            client.folder_files.return_value = [{"type": "docx", "token": source, "name": "云帆排班"}]
+            client.snapshot.return_value = (1, "云帆排班", EFFECTIVE, {"shift": "值班表按月更新。"})
+            self.harness.model = self._conflict_model()
+            self.db.execute("INSERT INTO readers VALUES ('Y01','caller')")
+            self.db.execute("""CREATE TEMP TRIGGER fail_index BEFORE INSERT ON feishu_source_versions
+                               BEGIN SELECT RAISE(ABORT, 'failed index'); END""")
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "failed index"):
+                group_answer(self.harness, question)
+            self.assertIsNotNone(self.db.execute("SELECT 1 FROM readers WHERE actor='caller'").fetchone())
+            self.assertIsNone(self.db.execute("SELECT 1 FROM feishu_documents WHERE id=?", (source,)).fetchone())
+            self.db.execute("DROP TRIGGER fail_index")
+            self.assertTrue(group_answer(self.harness, question)["ticket"])
+            self.db.rollback()
+            self.assertIsNone(self.db.execute("SELECT 1 FROM tickets").fetchone())
+            self.assertIsNone(self.db.execute("SELECT 1 FROM feishu_documents WHERE id=?", (source,)).fetchone())
+
+            with closing(sqlite3.connect(self.database, autocommit=True)) as db:
+                result = group_answer(Harness(db, model=self._conflict_model()), question)
+                self.assertFalse(db.in_transaction)
+
+        with closing(sqlite3.connect(self.database)) as reader:
+            self.assertEqual(reader.execute("SELECT revision FROM feishu_indexed_sources WHERE document=?",
+                                            (source,)).fetchone(), (1,))
+            ticket = result["ticket"]
+            self.assertEqual(reader.execute("SELECT status FROM tickets WHERE id=?", (ticket,)).fetchone(), ("open",))
+            self.assertEqual(set(reader.execute("SELECT ref FROM ticket_evidence WHERE ticket=?", (ticket,))),
+                             {("Y01#print",), ("Y05#print",)})
+            audit = reader.execute("SELECT data FROM runs WHERE operation='ask' AND id=?",
+                                   (result["clarification"]["conflict_run"],)).fetchone()
+            self.assertEqual(json.loads(audit[0])["result"]["ticket"], ticket)
+
+    def test_conflict_card_layout_and_citation_excerpt_truncation(self):
+        self.harness.model = self._conflict_model()
         with patch.dict("os.environ", {"FEISHU_GROUP_PROJECTS": "yunfan", "FEISHU_GROUP_SHARED_DOCS": "Y01,Y05"}):
             result = group_answer(self.harness, "云帆城区自提印刷加急取件按多少报？")
         self.assertTrue(result["ticket"])

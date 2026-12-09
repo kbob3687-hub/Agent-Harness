@@ -6,6 +6,7 @@ import json
 import re
 
 from .followup import recognize
+from .grounded_model import ClaimReviewUnavailable
 from . import tool_agent
 from .rule_text import different_values
 from .raw_ingest import EXPLICIT_DATE, _date
@@ -90,7 +91,8 @@ def index_windows(db, tz, instant):
             parent = REPLACES.search(row["body"])
             replaces = row["replaces"] or (parent[1] if parent else None)
         inserts.append((row["ref"], starts, ends, replaces))
-    db.executemany("INSERT OR IGNORE INTO rule_windows VALUES(?,?,?,?)", inserts)
+    if inserts:
+        db.executemany("INSERT OR IGNORE INTO rule_windows VALUES(?,?,?,?)", inserts)
 
 
 def _audience_denied(harness, actor, snap, project, at, question):
@@ -143,17 +145,13 @@ def _retrieve(harness, trace, embedder, query, rows, scope, params, use_vector, 
         return []
     by_ref = {row["ref"]: row for row in rows}
     bm25_limit = max(10, top_k * 2) if top_k is not None else 10
-    keyword = harness._rank(
-        query, scope + " AND c.ref IN (SELECT value FROM json_each(?))", (*params, json.dumps(list(by_ref))),
-        limit=bm25_limit,
-    )
+    keyword = harness._rank(query, scope, params, limit=bm25_limit, candidate_refs=by_ref)
     ranked = [[(row["ref"], row["score"]) for row in keyword]]
     method = "FTS5/BM25"
     if use_vector:
         if embedder is None:
             raise ValueError("混合检索需要本地 BGE 向量模型")
-        texts = [f"{harness.doc_title(row['doc'])}\n{row['body']}" for row in rows]
-        scores = embedder.scores(query, texts)
+        scores = harness.vector_scores(embedder, query, rows)
         vec_limit = max(12, top_k * 2) if top_k is not None else 12
         ranked.append(
             sorted(
@@ -281,7 +279,7 @@ def _conflict(harness, trace, answer, project, topic, rows, on_conflict=None):
     family = topic["family"]
     refs = [row["ref"] for row in same]
     ticket, owner, decision = harness._ticket(
-        project, family, "confirm", "同级条款冲突 " + " / ".join(refs)
+        trace, project, family, "confirm", "同级条款冲突 " + " / ".join(refs)
     )
     harness.db.executemany(
         "INSERT OR IGNORE INTO ticket_evidence(ticket,ref) VALUES(?,?)",
@@ -396,8 +394,12 @@ def ask(
     project = projects[0] if len(projects) == 1 else None
     comparison_mode = scope_status == "compare" and len(projects) > 1
     trace.log("scope", decision=scope_status, project=project, projects=projects)
+    validating_first_pass = None
 
     def answer(status, message, refs=(), renderer="local_template", **fields):
+        if validating_first_pass is not None:
+            reason = "provider_error" if fields.get("model_status") == "provider_error" else f"validated_{status}"
+            trace.log("auto_route", path="fast", reason=reason, topic_ref=validating_first_pass.get("topic_ref"))
         if status == "answer":
             message = harness._with_outdated_notice(
                 trace, message, project, at, refs, fields
@@ -474,10 +476,9 @@ def ask(
         per_project_pools = [(project, rows, scope, params)]
     else:
         rows_by_ref = {}
-        per_project_pools = []
-        for proj in projects:
-            p_rows, p_scope, p_params = _pool(harness, actor, snap, proj, at, group_refs)
-            per_project_pools.append((proj, p_rows, p_scope, p_params))
+        with harness._read_snapshot():
+            per_project_pools = [(proj, *_pool(harness, actor, snap, proj, at, group_refs)) for proj in projects]
+        for _, p_rows, _, _ in per_project_pools:
             for r in p_rows:
                 rows_by_ref.setdefault(r["ref"], r)
         rows = list(rows_by_ref.values())
@@ -594,8 +595,6 @@ def ask(
         context["prior_question"] = prior.get("query", "")
     if pending_refs:
         context["unresolved_conflict_refs"] = sorted(pending_refs & active.keys())
-    if group_refs is None:
-        harness.db.commit()
 
     def confirm_conflict():
         refs = sorted(pending_refs & active.keys())
@@ -606,7 +605,7 @@ def ask(
         ticket_space = project or (
             active[refs[0]]["space"] if active[refs[0]]["space"] != "team" else projects[0]
         )
-        ticket, owner, decision = harness._ticket(ticket_space, family, "confirm", "有效条款冲突 " + " / ".join(refs))
+        ticket, owner, decision = harness._ticket(trace, ticket_space, family, "confirm", "有效条款冲突 " + " / ".join(refs))
         harness.db.executemany("INSERT OR IGNORE INTO ticket_evidence(ticket,ref) VALUES(?,?)",
                                [(ticket, ref) for ref in refs])
         _log_evidence(trace, [active[ref] for ref in refs])
@@ -666,7 +665,12 @@ def ask(
                     }
                     for claim in claims
                 ]
-                assessment = review(trace, context, review_claims, alternatives) if review else None
+                try:
+                    assessment = review(trace, context, review_claims, alternatives) if review else None
+                except ClaimReviewUnavailable:
+                    trace.log("model_validation", decision="rejected", reason="provider_error", task="claim_review")
+                    stop("provider_error")
+                    return tool_fallback(model_status="provider_error")
                 conflicts, reason, kept = verify_assessment(assessment, output["purposes"], claims, alternatives)
                 if reason:
                     trace.log("model_validation", decision="rejected", reason=reason)
@@ -759,6 +763,7 @@ def ask(
                         topic["space"] if topic["space"] != "team" else projects[0]
                     )
                     ticket, owner, decision = harness._ticket(
+                        trace,
                         ticket_space,
                         topic["family"],
                         "supplement",
@@ -816,6 +821,42 @@ def ask(
 
     pending_conflict = None
     receipt_exception = False
+    first_evidence = []
+
+    def finish_tools(output, read, proposed, tools_used):
+        if pending_conflict:
+            if tools_used is not None:
+                trace.log(
+                    "agent_stop",
+                    reason="rule_conflict",
+                    tool_calls=tools_used,
+                    read_refs=sorted(read),
+                )
+            trace.data["continuation"]["family"] = pending_conflict["family"]
+            conflict_project = project or (pending_conflict["space"] if pending_conflict["space"] in projects else projects[0])
+            return _conflict(
+                harness, trace, answer, conflict_project, pending_conflict, rows
+            )
+        if receipt_exception:
+            if tools_used is not None:
+                trace.log(
+                    "agent_stop",
+                    reason="receipt_exception",
+                    tool_calls=tools_used,
+                    read_refs=sorted(read),
+                )
+            return harness._answer_receipt(
+                trace, answer, actor, project, snap["seq"], at, question, rows=rows
+            )
+        return validate(output, read, proposed, tools_used)
+
+    def tool_fallback(**fields):
+        if pending_refs:
+            return confirm_conflict()
+        if pending_conflict or receipt_exception:
+            return finish_tools({}, {}, None, None)
+        return answer("need_evidence", "暂时无法从当前证据验证答案。", **fields)
+
     if mode == "auto":
         # The workbench keeps its dedicated receipt escalation and owner workflow.
         from .subsidy_demo import RECEIPT_EXCEPTION
@@ -836,9 +877,11 @@ def ask(
             {row["space"] for row in found}
         )
         if not missing_compare_project and fast_rows:
-            first, problem = harness.model.generate(
-                trace, context, [item for item in evidence if item["ref"] in fast_rows]
-            )
+            first_evidence = [item for item in evidence if item["ref"] in fast_rows]
+            first, problem = harness.model.generate(trace, context, first_evidence)
+            if problem == "provider_error":
+                trace.log("auto_route", path="fast", reason=problem, topic_ref=None)
+                return tool_fallback(model_status=problem)
             ref = first.get("topic_ref") if first else None
         topic = fast_rows.get(ref) if isinstance(ref, str) else None
         if first:
@@ -880,44 +923,13 @@ def ask(
                 and (topic is None or _matches_unit(first, topic, units))
                 and _grounded(first, fast_rows, allow_quoted_amounts=group_refs is not None))
             ):
+                validating_first_pass = first
                 verdict = validate(first, fast_rows)
                 if verdict is not None:
-                    trace.log(
-                        "auto_route",
-                        path="fast",
-                        reason=f"validated_{verdict['result']['status']}",
-                        topic_ref=ref,
-                    )
                     return verdict
+                validating_first_pass = None
             reason = "unverified_first_pass"
         trace.log("auto_route", path="tool_agent", reason=reason, topic_ref=ref)
-
-    def finish_tools(output, read, proposed, tools_used):
-        if pending_conflict:
-            if tools_used is not None:
-                trace.log(
-                    "agent_stop",
-                    reason="rule_conflict",
-                    tool_calls=tools_used,
-                    read_refs=sorted(read),
-                )
-            trace.data["continuation"]["family"] = pending_conflict["family"]
-            conflict_project = project or (pending_conflict["space"] if pending_conflict["space"] in projects else projects[0])
-            return _conflict(
-                harness, trace, answer, conflict_project, pending_conflict, rows
-            )
-        if receipt_exception:
-            if tools_used is not None:
-                trace.log(
-                    "agent_stop",
-                    reason="receipt_exception",
-                    tool_calls=tools_used,
-                    read_refs=sorted(read),
-                )
-            return harness._answer_receipt(
-                trace, answer, actor, project, snap["seq"], at, question, rows=rows
-            )
-        return validate(output, read, proposed, tools_used)
 
     if mode in ("tool_agent", "auto"):
         result = tool_agent.run(
@@ -932,16 +944,11 @@ def ask(
             ),
             lambda row: _lineage(harness, scope, params, row, at, group_refs),
             finish_tools,
+            first_evidence=first_evidence,
             group_search=group_refs is not None,
             top_k=top_k,
         )
-        if result is not None:
-            return result
-        if pending_refs:
-            return confirm_conflict()
-        if pending_conflict or receipt_exception:
-            return finish_tools({}, {}, None, None)
-        return answer("need_evidence", "暂时无法从当前证据验证答案。")
+        return result if result is not None else tool_fallback()
 
     correction = None
     for _ in range(2):
